@@ -98,30 +98,58 @@ class LibraryStore {
     });
   }
 
+  // Older installations recorded only "1". Treat the original seven as
+  // already offered, including any sources the user subsequently removed.
+  static const _originalRules = {
+    'AGE',
+    'akianime',
+    'giriGiriLove',
+    'xfdm',
+    'gugu',
+    'omofun',
+    'xgcartoon',
+  };
+
   Future<void> seedRules(List<JsonMap> rules) =>
       database.transaction((txn) async {
-        if ((await txn.query(
-          'metadata',
-          where: 'key = ?',
-          whereArgs: ['rules-seeded'],
-        )).isNotEmpty) {
-          return;
+        final marker =
+            (await txn.query(
+                  'metadata',
+                  columns: ['value'],
+                  where: 'key = ?',
+                  whereArgs: ['rules-seeded'],
+                )).firstOrNull?['value']
+                as String?;
+        final fresh =
+            marker == null &&
+            (await txn.query(
+              'records',
+              columns: ['id'],
+              where: 'section = ?',
+              whereArgs: ['rules'],
+              limit: 1,
+            )).isEmpty;
+        final offered = fresh
+            ? <String>{}
+            : marker == null || marker == '1'
+            ? {..._originalRules}
+            : (jsonDecode(marker) as List).cast<String>().toSet();
+        final batch = txn.batch();
+        for (final rule in rules) {
+          final name = rule['name'] as String;
+          if (!offered.add(name)) continue;
+          batch.insert('records', {
+            'section': 'rules',
+            'id': name,
+            'payload': jsonEncode(rule),
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
         }
-        if ((await txn.query(
-          'records',
-          where: 'section = ?',
-          whereArgs: ['rules'],
-          limit: 1,
-        )).isEmpty) {
-          for (final rule in rules) {
-            await txn.insert('records', {
-              'section': 'rules',
-              'id': rule['name'],
-              'payload': jsonEncode(rule),
-            });
-          }
-        }
-        await txn.insert('metadata', {'key': 'rules-seeded', 'value': '1'});
+        if (batch.length == 0 && marker != null && marker != '1') return;
+        batch.insert('metadata', {
+          'key': 'rules-seeded',
+          'value': jsonEncode(offered.toList()),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await batch.commit(noResult: true);
       });
 
   Future<void> putHistory(JsonMap row) => database.transaction((txn) async {
@@ -137,12 +165,29 @@ class LibraryStore {
     );
   });
 
-  Future<void> mergeRemoteCollections(List<JsonMap> incoming) =>
+  // Keep unrelated sections (including the startup image) out of sync work.
+  Future<Map<String, String>> _payloads(Transaction txn, String section) async {
+    final rows = await txn.query(
+      'records',
+      columns: ['id', 'payload'],
+      where: 'section = ?',
+      whereArgs: [section],
+    );
+    return {
+      for (final row in rows) row['id'] as String: row['payload'] as String,
+    };
+  }
+
+  Future<bool> mergeRemoteCollections(List<JsonMap> incoming) =>
       database.transaction((txn) async {
-        final current = (await read(txn)).collection;
-        final result = {for (final row in current) '${row['id']}': row};
+        final local = await _payloads(txn, 'collection');
+        final changed = <String, String>{};
         for (final row in incoming) {
-          final previous = result['${row['id']}'];
+          final id = '${row['id']}';
+          final payload = changed[id] ?? local[id];
+          final previous = payload == null
+              ? null
+              : jsonDecode(payload) as JsonMap;
           if (previous?['collectionPending'] == true ||
               previous?['collectionExcluded'] == true) {
             continue;
@@ -152,15 +197,20 @@ class LibraryStore {
                   (num.tryParse('${row['collectionUpdatedAt']}') ?? 0)) {
             continue;
           }
-          result['${row['id']}'] = {...?previous, ...row};
+          final merged = jsonEncode({...?previous, ...row});
+          if (merged != payload) changed[id] = merged;
         }
-        for (final row in result.values) {
-          await txn.insert('records', {
+        if (changed.isEmpty) return false;
+        final batch = txn.batch();
+        for (final entry in changed.entries) {
+          batch.insert('records', {
             'section': 'collection',
-            'id': '${row['id']}',
-            'payload': jsonEncode(row),
+            'id': entry.key,
+            'payload': entry.value,
           }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
+        await batch.commit(noResult: true);
+        return true;
       });
   Future<void> acknowledgeCollection(JsonMap snapshot) =>
       database.transaction((txn) async {
@@ -198,12 +248,11 @@ class LibraryStore {
         }
       });
 
-  Future<void> mergeRemoteHistory(
+  Future<bool> mergeRemoteHistory(
     List<JsonMap> incoming,
   ) => database.transaction((txn) async {
-    final local = {
-      for (final row in (await read(txn)).history) '${row['id']}': row,
-    };
+    final local = await _payloads(txn, 'history');
+    final batch = txn.batch();
     final excluded =
         (await txn.query(
               'metadata',
@@ -222,21 +271,26 @@ class LibraryStore {
               0
         : 0;
     for (final remote in incoming) {
-      if (excluded.contains('${remote['id']}')) continue;
-      final previous = local['${remote['id']}'];
+      final id = '${remote['id']}';
+      if (excluded.contains(id)) continue;
+      final payload = local[id];
+      final previous = payload == null ? null : jsonDecode(payload) as JsonMap;
       if (previous != null &&
           (number(previous['progress']) >= number(remote['progress']) ||
               (num.tryParse('${previous['watchedAt']}') ?? 0) >=
                   (num.tryParse('${remote['watchedAt']}') ?? 0))) {
         continue;
       }
-      final row = {...?previous, ...remote};
-      await txn.insert('records', {
+      final merged = local[id] = jsonEncode({...?previous, ...remote});
+      batch.insert('records', {
         'section': 'history',
-        'id': '${row['id']}',
-        'payload': jsonEncode(row),
+        'id': id,
+        'payload': merged,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
     }
+    if (batch.length == 0) return false;
+    await batch.commit(noResult: true);
+    return true;
   });
   Future<String?> metadata(String key) async =>
       (await database.query(

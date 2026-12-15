@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,21 @@ import 'package:anime_flutter/features/startup.dart';
 import 'package:anime_flutter/features/source_page.dart';
 import 'package:anime_flutter/features/history_page.dart';
 import 'package:anime_flutter/data/tokusatsu.dart';
+import 'package:anime_flutter/rules/rule_engine.dart';
+import 'package:anime_flutter/rules/site_client.dart';
+
+class _SearchClient extends Fake implements SiteClient {
+  final requests = <Completer<String>>[];
+  @override
+  Future<String> request(PreparedRequest request) {
+    final result = Completer<String>();
+    requests.add(result);
+    return result.future;
+  }
+
+  @override
+  void close() {}
+}
 
 void main() {
   sqfliteFfiInit();
@@ -26,6 +42,86 @@ void main() {
     controller.dispose();
     await store.close();
   });
+  testWidgets('queued searches wait for the foreground and the source route', (
+    tester,
+  ) async {
+    final client = _SearchClient();
+    controller.library = LibraryBackup(
+      rules: [
+        for (var i = 0; i < 7; i++)
+          {
+            'name': 'source$i',
+            'baseUrl': 'https://example.com/',
+            'searchURL': '/search?q=@keyword',
+            'searchList': '//li',
+            'searchName': '//a',
+            'searchResult': '//a',
+            'chapterRoads': '//ul',
+            'chapterResult': '//li/a',
+          },
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SourcePage(
+          subject: const Subject({'id': 42, 'name': '测试'}),
+          controller: controller,
+          createClient: () => client,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(client.requests, hasLength(3));
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(
+      navigator.push<void>(MaterialPageRoute(builder: (_) => const Scaffold())),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    for (final request in client.requests) {
+      request.complete('<li><a href="/found">找到的剧集</a></li>');
+    }
+    await tester.pump();
+    expect(client.requests, hasLength(3));
+    navigator.pop();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(client.requests, hasLength(6));
+    expect(find.text('找到的剧集'), findsWidgets);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    for (final request in client.requests.skip(3)) {
+      request.complete('');
+    }
+    await tester.pump();
+    expect(client.requests, hasLength(6));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(client.requests, hasLength(7));
+    client.requests.last.complete('');
+    await tester.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('long histories use a lazy builder', (tester) async {
+    controller.library = LibraryBackup(
+      history: [
+        for (var i = 0; i < 5000; i++) {'id': i, 'name': '历史$i'},
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: HistoryPage(controller: controller)),
+    );
+    expect(
+      tester.widget<ListView>(find.byType(ListView)).childrenDelegate,
+      isA<SliverChildBuilderDelegate>(),
+    );
+    expect(find.text('历史0'), findsOneWidget);
+    expect(find.text('历史4999'), findsNothing);
+  });
+
   testWidgets(
     'disabled startup opens immediately and malformed images cannot block launch',
     (tester) async {

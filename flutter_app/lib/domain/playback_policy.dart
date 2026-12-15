@@ -74,3 +74,33 @@ Duration seekPosition(Duration value, Duration duration) => Duration(
     duration.inMilliseconds > 0 ? duration.inMilliseconds : 0,
   ),
 );
+
+/// A single watch session can receive pause, background and exit together.
+class PlaybackProgressWriter {
+  (int, int, int, int)? _last;
+  Future<void>? _pending;
+
+  Future<void> save({
+    required int line,
+    required int episode,
+    required Duration position,
+    required Duration duration,
+    required Future<void> Function() persist,
+  }) async {
+    final checkpoint = (line, episode, position.inSeconds, duration.inSeconds);
+    if (_last == checkpoint) {
+      await _pending;
+      return;
+    }
+    _last = checkpoint;
+    final write = _pending = Future<void>.sync(persist);
+    try {
+      await write;
+    } catch (_) {
+      if (identical(_pending, write)) _last = null;
+      rethrow;
+    } finally {
+      if (identical(_pending, write)) _pending = null;
+    }
+  }
+}

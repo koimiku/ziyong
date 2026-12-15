@@ -93,17 +93,23 @@ class _HistoryPageState extends State<HistoryPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('观看记录')),
     body: ListenableBuilder(
-      listenable: widget.controller.historyChanges,
-      builder: (context, _) => ListView(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        children: [
-          if (widget.controller.library.history.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(32),
-              child: Text('看过的番剧会出现在这里'),
-            ),
-          for (final row in widget.controller.library.history)
-            ListTile(
+      listenable: ModalRoute.isCurrentOf(context) == false
+          ? const AlwaysStoppedAnimation(false)
+          : widget.controller.historyChanges,
+      builder: (context, _) {
+        final history = widget.controller.library.history;
+        if (history.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.all(32),
+            child: Text('看过的番剧会出现在这里'),
+          );
+        }
+        return ListView.builder(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          itemCount: history.length,
+          itemBuilder: (context, index) {
+            final row = history[index];
+            return ListTile(
               title: Text(
                 Subject(row).title,
                 maxLines: 2,
@@ -130,9 +136,10 @@ class _HistoryPageState extends State<HistoryPage> {
                         '${row['id']}',
                       ),
                     ),
-            ),
-        ],
-      ),
+            );
+          },
+        );
+      },
     ),
   );
 }

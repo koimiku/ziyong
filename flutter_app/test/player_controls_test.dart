@@ -13,6 +13,7 @@ void main() {
     required Size size,
     required bool full,
     bool visible = true,
+    PlaybackTimeline? timeline,
     bool failed = false,
     VoidCallback? onFullscreen,
     VoidCallback? onEpisodes,
@@ -61,8 +62,12 @@ void main() {
                 playing: true,
                 loading: false,
                 failed: failed,
-                position: const Duration(minutes: 4, seconds: 32),
-                duration: const Duration(minutes: 24),
+                timeline:
+                    timeline ??
+                    (PlaybackTimeline()..update(
+                      position: const Duration(minutes: 4, seconds: 32),
+                      duration: const Duration(minutes: 24),
+                    )),
                 title: '属于今天的故事',
                 subtitle: '播放线路 1 · 第 03 集',
                 rate: 1,
@@ -83,6 +88,52 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('progress changes only refresh the visible timeline', (
+    tester,
+  ) async {
+    final timeline = PlaybackTimeline()
+      ..update(duration: const Duration(minutes: 2));
+    addTearDown(timeline.dispose);
+    const size = Size(812, 375);
+    await mount(tester, size: size, full: true, timeline: timeline);
+    final title = tester.widget<Text>(find.text('属于今天的故事'));
+    final slider = tester.widget<Slider>(find.byType(Slider));
+    for (var i = 1; i < 100; i++) {
+      timeline.update(position: Duration(milliseconds: i * 10));
+    }
+    await tester.pump();
+    expect(timeline.position.inMilliseconds, 990);
+    expect(tester.widget<Slider>(find.byType(Slider)), same(slider));
+    timeline.update(
+      position: const Duration(seconds: 10),
+      buffer: const Duration(seconds: 40),
+    );
+    await tester.pump();
+    expect(tester.widget<Text>(find.text('属于今天的故事')), same(title));
+    expect(find.text('00:10 / 02:00'), findsOneWidget);
+    expect(
+      tester.widget<Slider>(find.byType(Slider)).secondaryTrackValue,
+      40000,
+    );
+    await mount(
+      tester,
+      size: size,
+      full: true,
+      visible: false,
+      timeline: timeline,
+    );
+    final hidden = tester.widget<Slider>(find.byType(Slider));
+    timeline.update(position: const Duration(seconds: 35));
+    await tester.pump();
+    expect(tester.widget<Slider>(find.byType(Slider)), same(hidden));
+    await mount(tester, size: size, full: true, timeline: timeline);
+    expect(find.text('00:35 / 02:00'), findsOneWidget);
+    timeline.reset();
+    await tester.pump();
+    expect(find.text('00:00 / 00:00'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).onChanged, isNull);
+  });
 
   testWidgets(
     'compact fullscreen remains a large reachable target when controls are hidden',

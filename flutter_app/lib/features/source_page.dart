@@ -21,15 +21,45 @@ class SourcePage extends StatefulWidget {
     required this.subject,
     required this.controller,
     this.initialRule = '',
+    this.createClient = SiteClient.new,
   });
   final Subject subject;
   final AppController controller;
   final String initialRule;
+  final SiteClient Function() createClient;
   @override
   State<SourcePage> createState() => _SourcePageState();
 }
 
-class _SourcePageState extends State<SourcePage> {
+class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
+  bool currentRoute = true;
+  Completer<void>? resumeSearch;
+  void Function(SourceRule)? retrySearch;
+
+  // Finish in-flight requests, but don't compete with video for new connections.
+  void updateVisibility(AppLifecycleState? state) {
+    if (!currentRoute ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      resumeSearch ??= Completer<void>();
+    } else {
+      resumeSearch?.complete();
+      resumeSearch = null;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    currentRoute = ModalRoute.isCurrentOf(context) ?? true;
+    updateVisibility(WidgetsBinding.instance.lifecycleState);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      updateVisibility(state);
+
   late final query = TextEditingController(text: widget.subject.title);
   SiteClient? client;
   final hits = <String, List<SourceHit>>{};
@@ -58,11 +88,13 @@ class _SourcePageState extends State<SourcePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    updateVisibility(WidgetsBinding.instance.lifecycleState);
     if (rules.any((rule) => rule.name == widget.initialRule)) {
       selected = widget.initialRule;
     }
     if (widget.subject.id.startsWith('tz:')) {
-      client = SiteClient();
+      client = widget.createClient();
       hits['Tokuzilla'] = [
         SourceHit(
           SourceRule(tokusatsuRule),
@@ -77,8 +109,10 @@ class _SourcePageState extends State<SourcePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     generation++;
     openingGeneration++;
+    resumeSearch?.complete();
     client?.close();
     query.dispose();
     super.dispose();
@@ -90,7 +124,7 @@ class _SourcePageState extends State<SourcePage> {
     openingGeneration++;
     opening = '';
     client?.close();
-    final transport = client = SiteClient();
+    final transport = client = widget.createClient();
     final engine = RuleEngine(transport.request);
     final current = ++generation;
     final sources = rules
@@ -104,6 +138,10 @@ class _SourcePageState extends State<SourcePage> {
     var cursor = 0;
     Future<void> worker() async {
       while (cursor < sources.length && mounted && current == generation) {
+        if (resumeSearch case final paused?) {
+          await paused.future;
+          continue;
+        }
         final rule = sources[cursor++];
         try {
           final result = await engine.search(rule, keyword);
@@ -120,6 +158,18 @@ class _SourcePageState extends State<SourcePage> {
       }
     }
 
+    // Keep the other sources' results after a user completes verification.
+    retrySearch = (rule) {
+      if (!mounted || current != generation || !errors.containsKey(rule.name)) {
+        return;
+      }
+      setState(() {
+        errors.remove(rule.name);
+        sources.add(rule);
+        pending++;
+      });
+      if (pending <= 3) unawaited(worker());
+    };
     await Future.wait(
       List.generate(sources.length.clamp(0, 3), (_) => worker()),
     );
@@ -164,6 +214,63 @@ class _SourcePageState extends State<SourcePage> {
     } finally {
       if (mounted && current == openingGeneration) setState(() => opening = '');
     }
+  }
+
+  Widget results() {
+    final rows = <Object>[
+      for (final rule in rules)
+        if (selected.isEmpty || selected == rule.name) ...[
+          rule,
+          ...?hits[rule.name],
+        ],
+    ];
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 24),
+      itemCount: rows.length,
+      itemBuilder: (context, index) {
+        final row = rows[index];
+        if (row case final SourceRule rule) {
+          return ListTile(
+            title: Text(
+              rule.name,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(
+              errors.containsKey(rule.name)
+                  ? '${errors[rule.name]}'
+                  : hits.containsKey(rule.name)
+                  ? '${hits[rule.name]!.length} 个结果'
+                  : '正在搜索…',
+            ),
+            trailing: errors[rule.name] is SiteVerification
+                ? TextButton(
+                    onPressed: () async {
+                      final retry = retrySearch;
+                      final done = await verify(
+                        errors[rule.name] as SiteVerification,
+                      );
+                      if (done && mounted) retry?.call(rule);
+                    },
+                    child: const Text('验证'),
+                  )
+                : null,
+          );
+        }
+        final hit = row as SourceHit;
+        return ListTile(
+          contentPadding: const EdgeInsets.only(left: 32, right: 20),
+          title: Text(hit.name),
+          trailing: opening == hit.source
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.chevron_right_rounded),
+          onTap: opening.isEmpty ? () => open(hit) : null,
+        );
+      },
+    );
   }
 
   @override
@@ -247,57 +354,7 @@ class _SourcePageState extends State<SourcePage> {
                     child: const Text('导入片源规则'),
                   ),
                 )
-              : ListView(
-                  children: [
-                    for (final rule in rules.where(
-                      (rule) => selected.isEmpty || selected == rule.name,
-                    )) ...[
-                      ListTile(
-                        title: Text(
-                          rule.name,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                        subtitle: Text(
-                          errors.containsKey(rule.name)
-                              ? '${errors[rule.name]}'
-                              : hits.containsKey(rule.name)
-                              ? '${hits[rule.name]!.length} 个结果'
-                              : '正在搜索…',
-                        ),
-                        trailing: errors[rule.name] is SiteVerification
-                            ? TextButton(
-                                onPressed: () async {
-                                  final done = await verify(
-                                    errors[rule.name] as SiteVerification,
-                                  );
-                                  if (done && mounted) unawaited(search());
-                                },
-                                child: const Text('验证'),
-                              )
-                            : null,
-                      ),
-                      for (final hit in hits[rule.name] ?? <SourceHit>[])
-                        ListTile(
-                          contentPadding: const EdgeInsets.only(
-                            left: 32,
-                            right: 20,
-                          ),
-                          title: Text(hit.name),
-                          trailing: opening == hit.source
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.chevron_right_rounded),
-                          onTap: opening.isEmpty ? () => open(hit) : null,
-                        ),
-                    ],
-                    const SizedBox(height: 24),
-                  ],
-                ),
+              : results(),
         ),
       ],
     ),

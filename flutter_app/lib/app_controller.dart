@@ -20,13 +20,13 @@ class AppController extends ChangeNotifier {
   late final phone = PhoneServer(this);
   Future<void> initializeServices() => bangumi.initialize();
   Future<void> mergeRemoteHistory(List<JsonMap> rows) async {
-    await store.mergeRemoteHistory(rows);
+    if (!await store.mergeRemoteHistory(rows)) return;
     await _reload();
     historyChanges.notifyListeners();
   }
 
   Future<void> mergeRemoteCollections(List<JsonMap> rows) async {
-    await store.mergeRemoteCollections(rows);
+    if (!await store.mergeRemoteCollections(rows)) return;
     await _reload();
   }
 

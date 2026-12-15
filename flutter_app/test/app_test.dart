@@ -57,6 +57,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(title), findsOneWidget);
       expect(find.text('特摄'), findsNothing);
+      expect(find.byType(CollectionPage, skipOffstage: false), findsNothing);
+      expect(find.byType(SettingsPage, skipOffstage: false), findsNothing);
+      await tester.enterText(find.byType(TextField), '保留的搜索词');
       expect(tester.takeException(), isNull);
       expect(
         find.byType(NavigationRail),
@@ -66,6 +69,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('外观'), findsOneWidget);
       expect(find.text('晴蓝'), findsNWidgets(2));
+      final discover = tester.element(
+        find.byType(DiscoverPage, skipOffstage: false),
+      );
+      expect(TickerMode.valuesOf(discover).enabled, isFalse);
+      await tester.tap(find.text('发现'));
+      await tester.pumpAndSettle();
+      expect(find.text('保留的搜索词'), findsOneWidget);
+      expect(TickerMode.valuesOf(discover).enabled, isTrue);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });

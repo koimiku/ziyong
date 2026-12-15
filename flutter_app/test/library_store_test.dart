@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:anime_flutter/data/library_store.dart';
@@ -14,6 +17,43 @@ void main() {
   });
   tearDown(() => store.close());
   test(
+    'cloud merge writes only changed entries and skips identical syncs',
+    () async {
+      Future<int> writes() async =>
+          (await store.database.rawQuery('SELECT total_changes() AS count'))
+                  .single['count']
+              as int;
+      await store.setStatus(const Subject({'id': 10}), 'watching');
+      const remote = {
+        'id': 2,
+        'collectionUpdatedAt': 10,
+        'collectionStatus': 'planned',
+        'images': {'small': 'cover'},
+      };
+      final before = await writes();
+      expect(await store.mergeRemoteCollections([remote]), isTrue);
+      expect(await writes(), before + 1);
+      expect(await store.mergeRemoteCollections([remote]), isFalse);
+      expect(
+        await store.mergeRemoteCollections([
+          {...remote, 'collectionUpdatedAt': 9},
+        ]),
+        isFalse,
+      );
+      expect(await writes(), before + 1);
+      const history = {
+        'id': 2,
+        'watchedAt': 10,
+        'progress': {'episodeNumber': 3},
+      };
+      expect(await store.mergeRemoteHistory([history]), isTrue);
+      expect(await store.mergeRemoteHistory([history]), isFalse);
+      expect(await writes(), before + 2);
+      expect((await store.read()).collection, hasLength(2));
+    },
+  );
+
+  test(
     'fullscreen control preference persists and survives backup roundtrip',
     () async {
       const key = 'anime-player-auto-hide-fullscreen';
@@ -28,6 +68,73 @@ void main() {
       expect((await store.read()).settings[key], 'false');
     },
   );
+  test(
+    'rule bundle upgrades preserve overrides, disabled sources and deletions',
+    () async {
+      final rules = (jsonDecode(
+        await File('assets/rules.json').readAsString(),
+      ) as List).cast<JsonMap>();
+      await store.setMetadata('rules-seeded', '1');
+      await store.restore(
+        const LibraryBackup(
+          rules: [
+            {'name': 'DM84', 'disabled': true, 'version': 'custom'},
+            {'name': 'personal'},
+          ],
+        ),
+      );
+      await store.seedRules(rules);
+      final installed = (await store.read()).rules;
+      expect(installed, hasLength(12));
+      expect(installed.where((row) => row['name'] == 'DM84').single, {
+        'name': 'DM84',
+        'disabled': true,
+        'version': 'custom',
+      });
+      expect(installed.any((row) => row['name'] == 'AGE'), isFalse);
+      expect(installed.any((row) => row['name'] == 'personal'), isTrue);
+      await store.removeRecord('rules', 'Fantuan');
+      await store.seedRules(rules);
+      expect(
+        (await store.read()).rules.any((row) => row['name'] == 'Fantuan'),
+        isFalse,
+      );
+      await store.seedRules([
+        ...rules,
+        {'name': 'next'},
+      ]);
+      expect((await store.read()).rules, hasLength(12));
+      expect(
+        (await store.read()).rules.any((row) => row['name'] == 'next'),
+        isTrue,
+      );
+    },
+  );
+  test('a clean install includes each new catalog rule once', () async {
+    final rules = (jsonDecode(
+      await File('assets/rules.json').readAsString(),
+    ) as List).cast<JsonMap>();
+    await store.seedRules(rules);
+    await store.seedRules(rules);
+    final saved = LibraryBackup.decode((await store.read()).encode());
+    expect(saved.rules, hasLength(18));
+    expect(
+      saved.rules.map((row) => row['name']),
+      containsAll([
+        '7sefun',
+        'cyfz',
+        'dalvdm',
+        'DM84',
+        'Fantuan',
+        'LMM',
+        'mgnacg',
+        'moonci',
+        'mutefun',
+        'xzh',
+        'zakoway',
+      ]),
+    );
+  });
   test(
     'default rules seed only once and never replace imported rules',
     () async {

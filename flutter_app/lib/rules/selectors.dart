@@ -3,7 +3,7 @@ import 'package:html/dom.dart';
 // Preserve the legacy engine's context-relative // paths and positional rules.
 List<Object> selectXPath(Node root, String expression) {
   final path = expression.trim().replaceFirst(RegExp(r'^\.(?=/)'), '');
-  if (path == '/' || path == '//') return [root];
+  if (path == '.' || path == '/' || path == '//') return [root];
   if (!path.startsWith('/')) {
     throw FormatException('XPath 必须以 / 开头：$expression');
   }
@@ -52,19 +52,19 @@ List<Object> selectXPath(Node root, String expression) {
                 : [];
             continue;
           }
-          final contains = RegExp(
-            r'''^contains\(\s*@([\w:-]+)\s*,\s*(['"])(.*?)\2\s*\)$''',
+          final matchAttribute = RegExp(
+            r'''^(contains|starts-with)\(\s*@([\w:-]+)\s*,\s*(['"])(.*?)\3\s*\)$''',
           ).firstMatch(predicate);
           final attr = RegExp(r'''^@([\w:-]+)(?:\s*=\s*(['"])(.*?)\2)?$''')
               .firstMatch(predicate);
-          if (contains != null) {
-            children = children
-                .where(
-                  (child) => (child.attributes[contains[1]] ?? '').contains(
-                    contains[3]!,
-                  ),
-                )
-                .toList();
+          if (matchAttribute != null) {
+            children = children.where((child) {
+              final value = child.attributes[matchAttribute[2]] ?? '';
+              final pattern = matchAttribute[4]!;
+              return matchAttribute[1] == 'starts-with'
+                  ? value.startsWith(pattern)
+                  : value.contains(pattern);
+            }).toList();
           } else if (attr != null) {
             children = children
                 .where(

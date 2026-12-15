@@ -101,6 +101,29 @@ class AppShell extends StatefulWidget {
 
 class _AppShellState extends State<AppShell> {
   int selected = 0;
+  final visited = {0};
+
+  void selectTab(int index) {
+    if (index == selected) return;
+    setState(() {
+      visited.add(index);
+      selected = index;
+    });
+  }
+
+  List<Widget> makeTabs() => [
+    DiscoverPage(catalog: widget.catalog, controller: widget.controller),
+    CollectionPage(controller: widget.controller, catalog: widget.catalog),
+    SettingsPage(controller: widget.controller),
+  ];
+  late List<Widget> tabs = makeTabs();
+
+  @override
+  void didUpdateWidget(AppShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    tabs = makeTabs();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -116,7 +139,7 @@ class _AppShellState extends State<AppShell> {
               content: Text(warning),
               action: SnackBarAction(
                 label: '设置',
-                onPressed: () => setState(() => selected = 2),
+                onPressed: () => selectTab(2),
               ),
             ),
           );
@@ -137,12 +160,11 @@ class _AppShellState extends State<AppShell> {
       final pages = IndexedStack(
         index: selected,
         children: [
-          DiscoverPage(catalog: widget.catalog, controller: widget.controller),
-          CollectionPage(
-            controller: widget.controller,
-            catalog: widget.catalog,
-          ),
-          SettingsPage(controller: widget.controller),
+          for (var i = 0; i < tabs.length; i++)
+            TickerMode(
+              enabled: i == selected,
+              child: visited.contains(i) ? tabs[i] : const SizedBox.shrink(),
+            ),
         ],
       );
       return Scaffold(
@@ -163,8 +185,7 @@ class _AppShellState extends State<AppShell> {
                           ),
                         ),
                       ),
-                      onDestinationSelected: (index) =>
-                          setState(() => selected = index),
+                      onDestinationSelected: selectTab,
                       destinations: destinations
                           .map(
                             (item) => NavigationRailDestination(
@@ -185,8 +206,7 @@ class _AppShellState extends State<AppShell> {
             ? null
             : NavigationBar(
                 selectedIndex: selected,
-                onDestinationSelected: (index) =>
-                    setState(() => selected = index),
+                onDestinationSelected: selectTab,
                 destinations: destinations
                     .map(
                       (item) => NavigationDestination(
@@ -1013,8 +1033,11 @@ class _SettingsPageState extends State<SettingsPage> {
               contentPadding: EdgeInsets.zero,
               leading: const Icon(Icons.video_library_outlined),
               title: const Text('已保存的片源规则'),
-              subtitle: Text(
-                '${controller.library.rules.length} 条规则 · ${controller.library.history.length} 条观看记录',
+              subtitle: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) => Text(
+                  '${controller.library.rules.length} 条规则 · ${controller.library.history.length} 条观看记录',
+                ),
               ),
               onTap: () => Navigator.push<void>(
                 context,

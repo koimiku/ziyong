@@ -20,6 +20,80 @@ Map<String, dynamic> fixture() => {
 };
 
 void main() {
+  final bundled = (jsonDecode(
+    File('assets/rules.json').readAsStringSync(),
+  ) as List).cast<Map<String, dynamic>>();
+  SourceRule named(String name) =>
+      SourceRule(bundled.singleWhere((r) => r['name'] == name));
+  test('dalvdm scopes episodes to playlist containers and playback links', () async {
+    final requests = <PreparedRequest>[];
+    final engine = RuleEngine((req) async {
+      requests.add(req);
+      return requests.length == 1
+          ? '{"list":[{"id":37,"name":"番剧"}]}'
+          : '<div id="other-playlist" class="lists-box"><a href="/index.php/vod/play/bad">错</a></div>'
+                '<div id="playlist2" class="lists-box more"><a href="/ad">广告</a><a href="/index.php/vod/play/37">第1集</a></div>';
+    });
+    final rule = named('dalvdm');
+    final hit = (await engine.search(rule, '番剧')).single;
+    final lines = await engine.chapters(rule, hit.source);
+    expect(
+      requests.last.url,
+      'https://www.sbdl.cc/index.php/vod/detail/id/37.html',
+    );
+    expect(lines.single.episodes.single.name, '第1集');
+  });
+  test('DM84 orders descending lists from the first episode', () async {
+    final engine = RuleEngine(
+      (_) async => '<div id="play_list"><ul><li><a href="/p2">2</a></li><li><a href="/p1">1</a></li></ul></div>',
+    );
+    final line = (await engine.chapters(named('DM84'), '/v/1.html')).single;
+    expect(line.episodes.map((ep) => ep.name), ['1', '2']);
+    expect(line.episodes.first.url, 'https://dm84.top/p1');
+  });
+  test('mutefun reads the card link itself and LMM recognizes its verification page', () async {
+    final engine = RuleEngine(
+      (_) async => '<section class="search-results-section"><a href="/v/2" class="video-card"><span class="video-card-title">番剧</span></a></section>',
+    );
+    expect(
+      (await engine.search(named('mutefun'), '番剧')).single.source,
+      'https://www.mutedm.com/v/2',
+    );
+    expect(
+      needsVerification(
+        named('LMM'),
+        '<script src="/template/jable/statics/js/verify.js"></script>',
+      ),
+      isTrue,
+    );
+  });
+  test(
+    'xzh includes the current button along with the other episode links',
+    () async {
+      final engine = RuleEngine(
+        (_) async => '<link rel="canonical" href="/ep1"><div class="episode-grid"><button>第1集</button><a href="/ep2">第2集</a></div>',
+      );
+      final line = (await engine.chapters(named('xzh'), '/show')).single;
+      expect(line.episodes.map((ep) => ep.url), [
+        'https://xzhacg.com/ep1',
+        'https://xzhacg.com/ep2',
+      ]);
+    },
+  );
+  test('cyfz and zakoway construct the selected episode page', () async {
+    final cyfz = RuleEngine(
+      (_) async =>
+          r'{"data":{"vod_play_from":"A","vod_play_url":"1$one#2$two"}}',
+    );
+    final line = (await cyfz.chapters(named('cyfz'), '35')).single;
+    expect(Uri.parse(line.episodes.last.url).path, '/vodplay/35-2-1.html');
+    final zakoway = RuleEngine((_) async => '{"data":[{"sort":2}]}');
+    final episode = (await zakoway.chapters(
+      named('zakoway'),
+      '35',
+    )).single.episodes.single;
+    expect(episode.url, 'https://zakoway.com/subject/35?ep=2');
+  });
   test('Tokusatsu episode links are sorted, deduplicated and restricted to the selected show', () async {
     final engine = RuleEngine(
       (_) async => '<a href="/watch/show.html?ep=2#watch">2</a><a href="/watch/show.html?ep=1#watch">1</a><a href="/watch/show.html?ep=2#watch">Next</a><a href="/watch/other.html?ep=9#watch">9</a>',

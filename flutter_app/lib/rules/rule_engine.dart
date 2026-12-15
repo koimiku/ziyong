@@ -396,6 +396,21 @@ JsonMap parseRuleDocument(JsonMap message) {
           rule.text('chapterRoads'),
         ).whereType<Node>()) {
           final episodes = <JsonMap>[];
+          // Some grids show the active episode as a button instead of a link.
+          final button = rule.text('currentEpisodeButton');
+          if (button.isNotEmpty) {
+            final current = selectXPath(node, button).firstOrNull;
+            if (current != null) {
+              final canonical = root
+                  .querySelector('link[rel="canonical"]')
+                  ?.attributes['href'];
+              final label = nodeText(current).trim();
+              episodes.add({
+                'name': label.isEmpty ? '当前集' : label,
+                'url': absoluteUrl(rule.baseUrl, canonical ?? message['url']),
+              });
+            }
+          }
           for (final link in selectXPath(node, rule.text('chapterResult'))) {
             final href = nodeHref(link);
             if (href.isEmpty) continue;
@@ -429,7 +444,14 @@ JsonMap parseRuleDocument(JsonMap message) {
               ]);
           }
           if (episodes.isNotEmpty) {
-            rows.add({'name': '播放线路${rows.length + 1}', 'episodes': episodes});
+            final reverse =
+                rule.data['ascendingEpisodes'] == true &&
+                (int.tryParse(episodes.first['name']) ?? 0) >
+                    (int.tryParse(episodes.last['name']) ?? 0);
+            rows.add({
+              'name': '播放线路${rows.length + 1}',
+              'episodes': reverse ? episodes.reversed.toList() : episodes,
+            });
           }
         }
       }

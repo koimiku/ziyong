@@ -6,6 +6,33 @@ const playerControlsTimeout = Duration(seconds: 8);
 Duration controlsTimeout({required bool fullscreen}) =>
     fullscreen ? const Duration(seconds: 6) : playerControlsTimeout;
 
+/// Keep the exact media position for seeking, even while controls are hidden.
+class PlaybackTimeline extends ChangeNotifier {
+  Duration _position = Duration.zero,
+      _duration = Duration.zero,
+      _buffer = Duration.zero;
+  Duration get position => _position;
+  Duration get duration => _duration;
+  Duration get buffer => _buffer;
+
+  void update({Duration? position, Duration? duration, Duration? buffer}) {
+    final changed =
+        (position != null && position.inSeconds != _position.inSeconds) ||
+        (buffer != null && buffer.inSeconds != _buffer.inSeconds) ||
+        (duration != null && duration != _duration);
+    _position = position ?? _position;
+    _duration = duration ?? _duration;
+    _buffer = buffer ?? _buffer;
+    if (changed && hasListeners) notifyListeners();
+  }
+
+  void reset() => update(
+    position: Duration.zero,
+    duration: Duration.zero,
+    buffer: Duration.zero,
+  );
+}
+
 class PlayerControls extends StatefulWidget {
   const PlayerControls({
     super.key,
@@ -13,8 +40,7 @@ class PlayerControls extends StatefulWidget {
     required this.visible,
     required this.playing,
     required this.loading,
-    required this.position,
-    required this.duration,
+    required this.timeline,
     required this.title,
     required this.subtitle,
     required this.rate,
@@ -28,13 +54,11 @@ class PlayerControls extends StatefulWidget {
     required this.onActivity,
     this.onNext,
     this.failed = false,
-    this.buffer = Duration.zero,
   });
   final bool full, visible, playing, loading;
   final bool failed;
-  final Duration buffer;
+  final PlaybackTimeline timeline;
   final VoidCallback? onNext;
-  final Duration position, duration;
   final String title, subtitle;
   final double rate;
   final VoidCallback onPlay,
@@ -50,7 +74,21 @@ class PlayerControls extends StatefulWidget {
 }
 
 class _PlayerControlsState extends State<PlayerControls> {
-  double? scrub;
+  final scrub = ValueNotifier<double?>(null);
+
+  @override
+  void dispose() {
+    scrub.dispose();
+    super.dispose();
+  }
+
+  double get end => widget.timeline.duration.inMilliseconds.toDouble();
+  double get value =>
+      (scrub.value ?? widget.timeline.position.inMilliseconds.toDouble()).clamp(
+        0.0,
+        end > 0 ? end : 1.0,
+      );
+
   String clock(Duration value) =>
       '${value.inMinutes.toString().padLeft(2, '0')}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
   Widget region(Widget child) => ControlHitRegion(
@@ -93,11 +131,10 @@ class _PlayerControlsState extends State<PlayerControls> {
   );
   @override
   Widget build(BuildContext context) {
-    final end = widget.duration.inMilliseconds.toDouble();
-    final value = (scrub ?? widget.position.inMilliseconds.toDouble()).clamp(
-      0.0,
-      end > 0 ? end : 1.0,
-    );
+    final updates = Listenable.merge([
+      if (widget.visible) widget.timeline,
+      scrub,
+    ]);
     final accent = Theme.of(context).brightness == Brightness.dark
         ? Theme.of(context).colorScheme.primary
         : const Color(0xffaacbff);
@@ -234,45 +271,62 @@ class _PlayerControlsState extends State<PlayerControls> {
                       Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 3,
-                              activeTrackColor: accent,
-                              inactiveTrackColor: Colors.white24,
-                              thumbColor: accent,
-                              overlayColor: accent.withValues(alpha: .16),
-                              thumbShape: const RoundSliderThumbShape(
-                                enabledThumbRadius: 6,
+                          RepaintBoundary(
+                            child: ListenableBuilder(
+                              listenable: updates,
+                              builder: (context, _) => SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  trackHeight: 3,
+                                  activeTrackColor: accent,
+                                  inactiveTrackColor: Colors.white24,
+                                  thumbColor: accent,
+                                  overlayColor: accent.withValues(alpha: .16),
+                                  thumbShape: const RoundSliderThumbShape(
+                                    enabledThumbRadius: 6,
+                                  ),
+                                  trackShape:
+                                      const RoundedRectSliderTrackShape(),
+                                ),
+                                child: Slider(
+                                  value: value,
+                                  max: end > 0 ? end : 1,
+                                  secondaryTrackValue: widget
+                                      .timeline
+                                      .buffer
+                                      .inMilliseconds
+                                      .toDouble()
+                                      .clamp(value, end > 0 ? end : 1),
+                                  onChangeStart:
+                                      widget.loading ||
+                                          widget.failed ||
+                                          end <= 0
+                                      ? null
+                                      : (value) {
+                                          widget.onSeekStart();
+                                          scrub.value = value;
+                                        },
+                                  onChanged:
+                                      widget.loading ||
+                                          widget.failed ||
+                                          end <= 0
+                                      ? null
+                                      : (value) => scrub.value = value,
+                                  onChangeEnd:
+                                      widget.loading ||
+                                          widget.failed ||
+                                          end <= 0
+                                      ? null
+                                      : (value) {
+                                          widget.onSeek(
+                                            Duration(
+                                              milliseconds: value.toInt(),
+                                            ),
+                                          );
+                                          scrub.value = null;
+                                          widget.onActivity();
+                                        },
+                                ),
                               ),
-                              trackShape: const RoundedRectSliderTrackShape(),
-                            ),
-                            child: Slider(
-                              value: value,
-                              max: end > 0 ? end : 1,
-                              secondaryTrackValue: widget.buffer.inMilliseconds
-                                  .toDouble()
-                                  .clamp(value, end > 0 ? end : 1),
-                              onChangeStart:
-                                  widget.loading || widget.failed || end <= 0
-                                  ? null
-                                  : (value) {
-                                      widget.onSeekStart();
-                                      setState(() => scrub = value);
-                                    },
-                              onChanged:
-                                  widget.loading || widget.failed || end <= 0
-                                  ? null
-                                  : (value) => setState(() => scrub = value),
-                              onChangeEnd:
-                                  widget.loading || widget.failed || end <= 0
-                                  ? null
-                                  : (value) {
-                                      widget.onSeek(
-                                        Duration(milliseconds: value.toInt()),
-                                      );
-                                      setState(() => scrub = null);
-                                      widget.onActivity();
-                                    },
                             ),
                           ),
                           Row(
@@ -296,14 +350,17 @@ class _PlayerControlsState extends State<PlayerControls> {
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    '${clock(Duration(milliseconds: value.toInt()))} / ${clock(widget.duration)}',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 12,
-                                      fontFeatures: [
-                                        FontFeature.tabularFigures(),
-                                      ],
+                                  child: ListenableBuilder(
+                                    listenable: updates,
+                                    builder: (context, _) => Text(
+                                      '${clock(Duration(milliseconds: value.toInt()))} / ${clock(widget.timeline.duration)}',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),

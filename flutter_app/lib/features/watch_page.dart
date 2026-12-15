@@ -51,9 +51,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   String? currentMediaUri, playbackNotice;
   String lastPlayerMessage = "";
   Map<String, String> currentMediaHeaders = {};
-  Duration buffered = Duration.zero;
+  final timeline = PlaybackTimeline();
+  final saveClock = Stopwatch()..start();
+  final progressWriter = PlaybackProgressWriter();
   final subscriptions = <StreamSubscription<dynamic>>[];
-  Timer? hideTimer, saveTimer;
+  Timer? hideTimer;
   int controlPanels = 0;
   bool touchingControls = false;
   SiteClient? client;
@@ -67,12 +69,13 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       active = true;
   Object? error;
   SiteVerification? verification;
-  Duration position = Duration.zero, duration = Duration.zero;
+  Duration get position => timeline.position;
+  Duration get duration => timeline.duration;
   Duration? dragPosition;
   bool playing = false, buffering = false;
   double rate = 1, level = .5;
   bool? adjustingVolume;
-  String gestureLabel = '';
+  final gestureLabel = ValueNotifier('');
   BoxFit fit = BoxFit.contain;
   AudioSession? audioSession;
   Episode get current => widget.lines[line].episodes[episode];
@@ -121,24 +124,24 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     );
     subscriptions.add(
       player.stream.position.listen((value) {
-        final changed = value.inSeconds != position.inSeconds;
         recovery.progress(value);
-        position = value;
-        if (mounted && visible && changed) setState(() {});
+        timeline.update(position: value);
+        if (playing &&
+            active &&
+            !loading &&
+            saveClock.elapsedMilliseconds >= 15000) {
+          saveClock.reset();
+          unawaited(save());
+        }
       }),
     );
     subscriptions.add(
-      player.stream.buffer.listen((value) {
-        final changed = value.inSeconds != buffered.inSeconds;
-        buffered = value;
-        if (mounted && visible && changed) setState(() {});
-      }),
+      player.stream.buffer.listen((value) => timeline.update(buffer: value)),
     );
     subscriptions.add(
-      player.stream.duration.listen((value) {
-        duration = value;
-        if (mounted && visible) setState(() {});
-      }),
+      player.stream.duration.listen(
+        (value) => timeline.update(duration: value),
+      ),
     );
     subscriptions.add(
       player.stream.playing.listen((value) {
@@ -160,7 +163,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     );
     subscriptions.add(
       player.stream.buffering.listen((value) {
-        if (mounted) setState(() => buffering = value);
+        if (mounted && buffering != value) setState(() => buffering = value);
       }),
     );
     subscriptions.add(
@@ -187,9 +190,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     line = resume.line;
     episode = resume.episode;
     unawaited(load(line, episode, resume: resume.position));
-    saveTimer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (playing && active) unawaited(save());
-    });
   }
 
   Future<void> configureDecoder(bool software) async {
@@ -266,17 +266,23 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
   Future<void> save() async {
     if (loading || duration.inSeconds <= 0) return;
-    await widget.controller.recordProgress(widget.subject, {
-      'sourceName': widget.source.rule.name,
-      'sourceUrl': widget.source.source,
-      'lineIndex': line,
-      'episodeIndex': episode,
-      'episodeNumber': current.name,
-      'position': position.inSeconds,
-      'duration': duration.inSeconds,
-      'percent': (position.inMilliseconds / duration.inMilliseconds * 100)
-          .clamp(0, 100),
-    });
+    await progressWriter.save(
+      line: line,
+      episode: episode,
+      position: position,
+      duration: duration,
+      persist: () => widget.controller.recordProgress(widget.subject, {
+        'sourceName': widget.source.rule.name,
+        'sourceUrl': widget.source.source,
+        'lineIndex': line,
+        'episodeIndex': episode,
+        'episodeNumber': current.name,
+        'position': position.inSeconds,
+        'duration': duration.inSeconds,
+        'percent': (position.inMilliseconds / duration.inMilliseconds * 100)
+            .clamp(0, 100),
+      }),
+    );
   }
 
   Future<void> prepareAudioSession() async {
@@ -330,13 +336,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       verification = null;
       playbackError = false;
       playbackNotice = null;
-      buffered = Duration.zero;
+      timeline.reset();
+      saveClock.reset();
       softwareDecoder =
           widget.controller.library.settings['anime-player-decoder'] ==
           'software';
       wantsPlayback = active;
-      position = Duration.zero;
-      duration = Duration.zero;
       visible = true;
     });
     await player.stop();
@@ -405,11 +410,16 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    active =
+    final nextActive =
         state != AppLifecycleState.paused &&
         state != AppLifecycleState.hidden &&
         state != AppLifecycleState.detached;
-    if (!active) {
+    if (nextActive == active) return;
+    active = nextActive;
+    if (active) {
+      showControls();
+    } else {
+      hideTimer?.cancel();
       wantsPlayback = false;
       recovery.cancel();
       unawaited(save());
@@ -435,7 +445,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   void showControls() {
-    if (!mounted) return;
+    if (!mounted || !active) return;
     hideTimer?.cancel();
     if (mounted && !visible) setState(() => visible = true);
     if ((!full && !playing) ||
@@ -806,10 +816,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   void updateLevel(double delta) {
     if (adjustingVolume == null) return;
     level = (level - delta / 240).clamp(0, 1);
-    setState(
-      () => gestureLabel =
-          '${adjustingVolume! ? '音量' : '亮度'} ${(level * 100).round()}%',
-    );
+    gestureLabel.value =
+        '${adjustingVolume! ? '音量' : '亮度'} ${(level * 100).round()}%';
     if (adjustingVolume!) {
       unawaited(
         VolumeController.instance.setVolume(level).catchError((Object _) {}),
@@ -831,10 +839,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     client?.close();
     probe?.cancel();
     hideTimer?.cancel();
-    saveTimer?.cancel();
     for (final subscription in subscriptions) {
       unawaited(subscription.cancel());
     }
+    timeline.dispose();
+    gestureLabel.dispose();
     unawaited(player.dispose());
     unawaited(audioSession?.setActive(false));
     unawaited(WakelockPlus.disable());
@@ -1008,19 +1017,20 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                 onHorizontalDragUpdate: locked || loading
                                     ? null
                                     : (details) {
-                                        setState(
-                                          () => dragPosition = seekPosition(
-                                            (dragPosition ?? position) +
-                                                Duration(
-                                                  milliseconds:
-                                                      (details.delta.dx /
-                                                              constraints
-                                                                  .maxWidth *
-                                                              120000)
-                                                          .round(),
-                                                ),
-                                            duration,
-                                          ),
+                                        dragPosition = seekPosition(
+                                          (dragPosition ?? position) +
+                                              Duration(
+                                                milliseconds:
+                                                    (details.delta.dx /
+                                                            constraints
+                                                                .maxWidth *
+                                                            120000)
+                                                        .round(),
+                                              ),
+                                          duration,
+                                        );
+                                        gestureLabel.value = clock(
+                                          dragPosition!,
                                         );
                                       },
                                 onHorizontalDragEnd: locked || loading
@@ -1029,12 +1039,14 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                         if (dragPosition case final target?) {
                                           unawaited(player.seek(target));
                                         }
-                                        setState(() => dragPosition = null);
+                                        dragPosition = null;
+                                        gestureLabel.value = '';
                                         releaseControls();
                                       },
                                 onHorizontalDragCancel: () {
                                   if (dragPosition == null) return;
-                                  setState(() => dragPosition = null);
+                                  dragPosition = null;
+                                  gestureLabel.value = '';
                                   releaseControls();
                                 },
                                 onVerticalDragStart: locked || loading
@@ -1055,71 +1067,54 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                 onVerticalDragEnd: locked
                                     ? null
                                     : (_) {
-                                        setState(() {
-                                          adjustingVolume = null;
-                                          gestureLabel = '';
-                                        });
+                                        adjustingVolume = null;
+                                        gestureLabel.value = '';
                                         releaseControls();
                                       },
                                 onVerticalDragCancel: () {
                                   if (adjustingVolume == null) return;
-                                  setState(() {
-                                    adjustingVolume = null;
-                                    gestureLabel = '';
-                                  });
+                                  adjustingVolume = null;
+                                  gestureLabel.value = '';
                                   releaseControls();
                                 },
                                 onLongPressStart: locked || loading
                                     ? null
                                     : (_) {
                                         unawaited(player.setRate(2));
-                                        setState(() => gestureLabel = '2×');
+                                        gestureLabel.value = '2×';
                                       },
                                 onLongPressEnd: locked
                                     ? null
                                     : (_) {
                                         unawaited(player.setRate(rate));
-                                        setState(() => gestureLabel = '');
+                                        gestureLabel.value = '';
                                       },
                               ),
                             ),
                             if ((loading || buffering) && error == null)
                               const Center(child: CircularProgressIndicator()),
-                            if (gestureLabel.isNotEmpty)
-                              Center(
-                                child: Card(
-                                  color: Colors.black87,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Text(
-                                      gestureLabel,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 22,
+                            ValueListenableBuilder<String>(
+                              valueListenable: gestureLabel,
+                              builder: (context, label, _) => label.isEmpty
+                                  ? const SizedBox.shrink()
+                                  : IgnorePointer(
+                                      child: Center(
+                                        child: Card(
+                                          color: Colors.black87,
+                                          child: Padding(
+                                            padding: const EdgeInsets.all(16),
+                                            child: Text(
+                                              label,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 22,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                              ),
-                            if (dragPosition case final target?)
-                              Center(
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: Colors.black87,
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Text(
-                                      clock(target),
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 22,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            ),
                             if (error != null && !locked)
                               Align(
                                 alignment: Alignment.topLeft,
@@ -1197,7 +1192,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                             if (!locked)
                               PlayerControls(
                                 full: full,
-                                buffer: buffered,
+                                timeline: timeline,
                                 failed: error != null,
                                 onNext:
                                     episode + 1 <
@@ -1207,8 +1202,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                 visible: visible,
                                 playing: playing,
                                 loading: loading,
-                                position: position,
-                                duration: duration,
                                 rate: rate,
                                 title: widget.subject.title,
                                 subtitle:

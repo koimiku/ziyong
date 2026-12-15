@@ -1,8 +1,42 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anime_flutter/domain/playback_policy.dart';
 import 'package:anime_flutter/rules/rule_engine.dart';
 
 void main() {
+  test(
+    'concurrent progress saves share a write, and failed writes can retry',
+    () async {
+      final writer = PlaybackProgressWriter();
+      final first = Completer<void>();
+      var writes = 0;
+      Future<void> save(int episode, int milliseconds) => writer.save(
+        line: 0,
+        episode: episode,
+        position: Duration(milliseconds: milliseconds),
+        duration: const Duration(minutes: 24),
+        persist: () async {
+          writes++;
+          if (writes == 1) await first.future;
+          if (writes == 3) throw StateError('storage unavailable');
+        },
+      );
+      final pause = save(0, 15001);
+      final exit = save(0, 15002);
+      expect(writes, 1);
+      first.complete();
+      await Future.wait([pause, exit]);
+      await save(0, 15999);
+      expect(writes, 1);
+      await save(1, 15001);
+      expect(writes, 2);
+      await expectLater(save(1, 16000), throwsStateError);
+      await save(1, 16000);
+      expect(writes, 4);
+    },
+  );
+
   final source = SourceHit(
     SourceRule({
       'name': 'test',
