@@ -1,8 +1,8 @@
 {
-  "version": "1.6.8",
-  "name": "v1.6.8",
-  "notes": "新增 11 个片源，内置片源增至 18 个。升级时保留已有同名规则和停用设置。优化播放进度、滑动手势和长列表刷新，减少重复写入。播放或切到后台时暂停发起新的片源搜索，网站验证后只重试当前片源。",
-  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.8",
-  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.8/app-release.apk",
-  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.8/anime-1.6.8-windows-x64.zip"
+  "version": "1.6.9",
+  "name": "v1.6.9",
+  "notes": "Android 支持在应用内下载并校验更新包，安装由系统确认。Windows 可在应用内下载新版压缩包。竖屏播放页可直接选集、切换线路和播放下一集，长列表自动定位到当前集。优先搜索上次使用的片源，复用网络连接，切换片源时取消旧请求。",
+  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.9",
+  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.9/app-release.apk",
+  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.9/anime-1.6.9-windows-x64.zip"
 }

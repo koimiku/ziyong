@@ -64,6 +64,7 @@ class _HistoryPageState extends State<HistoryPage> {
           context,
           MaterialPageRoute(
             builder: (_) => WatchPage(
+              connection: transport,
               subject: subject,
               source: source,
               lines: lines,

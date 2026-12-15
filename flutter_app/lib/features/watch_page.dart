@@ -33,8 +33,10 @@ class WatchPage extends StatefulWidget {
     required this.subject,
     required this.source,
     required this.lines,
+    this.connection,
     required this.controller,
   });
+  final SiteClient? connection;
   final Subject subject;
   final SourceHit source;
   final List<EpisodeLine> lines;
@@ -76,6 +78,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   double rate = 1, level = .5;
   bool? adjustingVolume;
   final gestureLabel = ValueNotifier('');
+  final loadingLabel = ValueNotifier('正在连接片源');
   BoxFit fit = BoxFit.contain;
   AudioSession? audioSession;
   Episode get current => widget.lines[line].episodes[episode];
@@ -234,6 +237,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     final resume = position;
     final headers = Map<String, String>.from(currentMediaHeaders);
     if (!fromRecovery) recovery.cancel();
+    loadingLabel.value = '正在切换解码方式';
     setState(() {
       softwareDecoder = software;
       error = null;
@@ -327,7 +331,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     if (!mounted || token != generation) return;
     probe?.cancel();
     client?.close();
-    final transport = client = SiteClient();
+    final transport = client = widget.connection?.fork() ?? SiteClient();
+    loadingLabel.value = '正在连接片源';
     setState(() {
       line = newLine;
       episode = newEpisode;
@@ -344,19 +349,30 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       wantsPlayback = active;
       visible = true;
     });
-    await player.stop();
-    if (!mounted || token != generation) return;
     try {
-      final resolved = forceBrowser
-          ? null
-          : await RuleEngine(transport.request)
-                .resolve(widget.source.rule, current.url);
+      ResolvedMedia? resolved;
+      final page = current.url;
+      Future<void> preparePlayer() async {
+        if (token > 1) await player.stop();
+        if (mounted && token == generation) {
+          await configureDecoder(softwareDecoder);
+        }
+      }
+
+      Future<void> resolveMedia() async {
+        resolved = await RuleEngine(transport.request)
+            .resolve(widget.source.rule, page);
+      }
+
+      await Future.wait([preparePlayer(), if (!forceBrowser) resolveMedia()]);
       if (!mounted || token != generation) return;
       var url = resolved?.url;
       var capturedHeaders = <String, String>{};
       if (url == null) {
+        loadingLabel.value = '正在解析播放地址';
         final detector = probe = MediaProbe();
         final cookie = await transport.cookies(Uri.parse(current.url));
+        if (!mounted || token != generation) return;
         url = await detector.resolve(
           widget.source.rule,
           current.url,
@@ -372,14 +388,13 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         current.url,
       );
       if (!mounted || token != generation) return;
+      loadingLabel.value = '正在打开视频';
       currentMediaUri = url;
       currentMediaHeaders = {
         ...?resolved?.headers,
         ...headers,
         ...capturedHeaders,
       };
-      await configureDecoder(softwareDecoder);
-      if (!mounted || token != generation) return;
       recovery.begin(software: softwareDecoder);
       await player.open(
         Media(url, httpHeaders: currentMediaHeaders, start: resume),
@@ -557,6 +572,14 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     );
   }
 
+  void selectEpisode(int selectedLine, int selectedEpisode) {
+    if (selectedLine == line && selectedEpisode == episode && error == null) {
+      showControls();
+      return;
+    }
+    unawaited(load(selectedLine, selectedEpisode));
+  }
+
   Future<void> chooseEpisode() => withControlsHeld(chooseEpisodePanel);
 
   Future<void> chooseEpisodePanel() async {
@@ -616,7 +639,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         ),
       );
     }
-    if (mounted && selection != null) await load(selection!.$1, selection!.$2);
+    if (mounted && selection != null) {
+      selectEpisode(selection!.$1, selection!.$2);
+    }
     showControls();
   }
 
@@ -844,6 +869,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     }
     timeline.dispose();
     gestureLabel.dispose();
+    loadingLabel.dispose();
     unawaited(player.dispose());
     unawaited(audioSession?.setActive(false));
     unawaited(WakelockPlus.disable());
@@ -934,14 +960,27 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
           autofocus: true,
           child: Scaffold(
             backgroundColor: expanded ? Colors.black : null,
-            appBar: full ? null : AppBar(title: Text(widget.subject.title)),
+            appBar: full
+                ? null
+                : AppBar(
+                    title: Text(
+                      widget.subject.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
             body: LayoutBuilder(
               builder: (context, constraints) {
                 final height = expanded
                     ? constraints.maxHeight
                     : (constraints.maxWidth * 9 / 16).clamp(
-                        180.0,
-                        constraints.maxHeight,
+                        constraints.maxHeight.clamp(0.0, 180.0),
+                        (constraints.maxHeight - 64).clamp(
+                          constraints.maxHeight.clamp(0.0, 180.0),
+                          constraints.maxHeight,
+                        ),
                       );
                 return Stack(
                   children: [
@@ -951,24 +990,22 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                         left: 0,
                         right: 0,
                         bottom: 0,
-                        child: ListView(
-                          padding: const EdgeInsets.all(20),
-                          children: [
-                            Text(
-                              widget.subject.title,
-                              style: Theme.of(context).textTheme.titleLarge,
+                        child: SafeArea(
+                          top: false,
+                          child: Align(
+                            alignment: Alignment.topCenter,
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 960),
+                              child: EpisodePanel(
+                                source: widget.source.rule.label,
+                                lines: widget.lines,
+                                line: line,
+                                episode: episode,
+                                onClose: chooseEpisode,
+                                onSelect: selectEpisode,
+                              ),
                             ),
-                            const SizedBox(height: 12),
-                            Text(
-                              '${widget.source.rule.label} · ${widget.lines[line].name} · ${current.name}',
-                            ),
-                            const SizedBox(height: 20),
-                            FilledButton.tonalIcon(
-                              onPressed: chooseEpisode,
-                              icon: const Icon(Icons.video_library_outlined),
-                              label: const Text('选集与线路'),
-                            ),
-                          ],
+                          ),
                         ),
                       ),
                     Positioned(
@@ -1091,8 +1128,52 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                       },
                               ),
                             ),
-                            if ((loading || buffering) && error == null)
-                              const Center(child: CircularProgressIndicator()),
+                            if ((loading || buffering) &&
+                                error == null &&
+                                playbackNotice == null)
+                              IgnorePointer(
+                                child: Center(
+                                  child: ValueListenableBuilder<String>(
+                                    valueListenable: loadingLabel,
+                                    builder: (context, label, _) =>
+                                        DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: Colors.black54,
+                                            borderRadius: BorderRadius.circular(
+                                              20,
+                                            ),
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 16,
+                                              vertical: 9,
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                const SizedBox.square(
+                                                  dimension: 16,
+                                                  child:
+                                                      CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                        color: Colors.white,
+                                                      ),
+                                                ),
+                                                const SizedBox(width: 10),
+                                                Text(
+                                                  loading ? label : '正在缓冲',
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 13,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                  ),
+                                ),
+                              ),
                             ValueListenableBuilder<String>(
                               valueListenable: gestureLabel,
                               builder: (context, label, _) => label.isEmpty
@@ -1205,7 +1286,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                 rate: rate,
                                 title: widget.subject.title,
                                 subtitle:
-                                    '${widget.lines[line].name} · ${current.name}',
+                                    '${widget.source.rule.label} · ${current.name}',
                                 onPlay: () {
                                   unawaited(togglePlayback());
                                   showControls();

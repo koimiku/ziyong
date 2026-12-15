@@ -1,6 +1,12 @@
 # Flutter 正式版迁移记录
 
-当前版本：1.6.8（Android versionCode 41）。Android 使用原包名 `com.anime.standalone` 与原上传证书；Windows 程序为 `anime.exe`。正式构建不再使用预览包名、预览标题或调试证书。
+当前版本：1.6.9（Android versionCode 42）。Android 使用原包名 `com.anime.standalone` 与原上传证书；Windows 程序为 `anime.exe`。正式构建不再使用预览包名、预览标题或调试证书。
+
+## 1.6.9 调整
+
+Android 支持在应用内下载并校验更新包，安装由系统确认。Windows 可在应用内下载新版压缩包。竖屏播放页可直接选集、切换线路和播放下一集，长列表自动定位到当前集。优先搜索上次使用的片源，复用网络连接，切换片源时取消旧请求。
+
+从 1.6.8 及更早版本升级时，请先手动安装本版。之后可在设置的「应用更新」中下载新版本。
 
 ## 1.6.8 调整
 
@@ -36,7 +42,7 @@
 - 观看记录续播、旧版集数和位置兼容、云端已看集数定位、自动下一集；每 15 秒保存，暂停和离开时补存。隐藏控制层不持续刷新进度界面；通知栏短暂失焦保持播放，真正后台暂停；来电或拔出耳机时暂停。
 - 六套独立浅 / 深色配色，浅色默认蓝色、深色默认粉色；可关闭开屏或选择自定义启动图；Android 系统启动过渡使用透明图标。
 - Windows 局域网手机观看：每次开启生成新连接码，仅接受本机 / 私有 IPv4；同源校验、无密钥拒绝访问。支持搜索、收藏、选集、HLS / 文件代理与进度保存，关闭立即失效。播放器脚本随应用打包，不依赖第三方 CDN 加载。
-- 正式更新检查及发布页入口。下载通过系统浏览器，安装由系统确认；没有新增应用内安装权限。
+- 通过 GitHub Release 检查正式版本，应用内下载并验证大小与 SHA-256。Android 核验包名、签名与版本后打开系统安装器，首次使用可能需要允许此来源安装应用。Windows 下载 ZIP 后需手动解压。
 
 ## 升级与数据
 
@@ -58,17 +64,19 @@ powershell -ExecutionPolicy Bypass -File scripts/build-flutter-windows.ps1 -Targ
 
 本机构建脚本在 NTFS 暂存，临时盘符避开 Unicode 路径和 F 盘符号链接限制，结束时恢复环境。签名值优先从 ANIME_* 构建环境读取；兼容使用现有签名配置，不新增硬编码签名密码或把证书放进 APK 资源。Linux CI 使用 `python scripts/build-flutter-android.py --no-pub`。
 
-输出在 `release/1.6.8/`：`app-release.apk`、`anime-1.6.8-windows-x64.zip` 与完整 Windows 目录。Windows 包含 app-local Visual C++ 运行库；解压后运行 anime.exe，必须保留 DLL 与 data 文件夹。`npm start` / `npm run app` 启动此正式原生程序；旧服务保留为 legacy 脚本，不打入原生安装包。
+输出在 `release/1.6.9/`：`app-release.apk`、`anime-1.6.9-windows-x64.zip` 与完整 Windows 目录。Windows 包含 app-local Visual C++ 运行库；解压后运行 anime.exe，必须保留 DLL 与 data 文件夹。`npm start` / `npm run app` 启动此正式原生程序；旧服务保留为 legacy 脚本，不打入原生安装包。
 
 ## 发布
 
 `.github/workflows/app-release.yml` 检查版本、运行测试并分别构建 Android / Windows。新 v* 标签只有在两端成功后才创建 GitHub Release，附带 APK、Windows ZIP 与 SHA-256 校验文件；遇到已有 Release 拒绝覆盖。
 
-按 AGENTS.md，提交推送时必须同步 package / lock 根版本、Android、Flutter pubspec、update.json 与新版本标签。不得复用标签。v1.6.8 发布流程构建 Android 和 Windows，并在两端成功后上传安装包至 GitHub Release。
+按 AGENTS.md，提交推送时必须同步 package / lock 根版本、Android、Flutter pubspec、update.json 与新版本标签。不得复用标签。v1.6.9 发布流程构建 Android 和 Windows，并在两端成功后上传安装包至 GitHub Release。
 
 ## 验证边界
 
 本地回归覆盖备份事务、同步冲突与请求头、云端进度、WebDAV、局域网访问校验与 HLS 代理、旧规则与原生媒体解析，以及 320 / 393 / 1280 宽度下的界面。可选 libmpv FFI 测试验证本地与 HTTP 媒体打开、定位、请求头和释放。
+
+1.6.9 本地通过 97 项 Flutter 测试，覆盖更新校验、取消下载、安装权限返回、切换片源、连接复用与长篇选集。
 
 1.6.8 本地通过 86 项 Flutter 测试，包括 Windows 原生播放器测试，静态分析通过。
 

@@ -16,15 +16,26 @@ import 'package:anime_flutter/rules/site_client.dart';
 
 class _SearchClient extends Fake implements SiteClient {
   final requests = <Completer<String>>[];
+  final urls = <String>[];
   @override
   Future<String> request(PreparedRequest request) {
     final result = Completer<String>();
     requests.add(result);
+    urls.add(request.url);
     return result.future;
   }
 
+  final children = <_SearchClient>[];
+  bool closed = false;
   @override
-  void close() {}
+  SiteClient fork() {
+    final child = _SearchClient();
+    children.add(child);
+    return child;
+  }
+
+  @override
+  void close() => closed = true;
 }
 
 void main() {
@@ -47,12 +58,18 @@ void main() {
   ) async {
     final client = _SearchClient();
     controller.library = LibraryBackup(
+      history: const [
+        {
+          'id': 42,
+          'progress': {'sourceName': 'source6'},
+        },
+      ],
       rules: [
         for (var i = 0; i < 7; i++)
           {
             'name': 'source$i',
             'baseUrl': 'https://example.com/',
-            'searchURL': '/search?q=@keyword',
+            'searchURL': '/source$i?q=@keyword',
             'searchList': '//li',
             'searchName': '//a',
             'searchResult': '//a',
@@ -72,6 +89,7 @@ void main() {
     );
     await tester.pump();
     expect(client.requests, hasLength(3));
+    expect(Uri.parse(client.urls.first).path, '/source6');
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
     unawaited(
       navigator.push<void>(MaterialPageRoute(builder: (_) => const Scaffold())),
@@ -104,6 +122,57 @@ void main() {
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'a second source cancels slow chapters and ignores stale errors',
+    (tester) async {
+      final client = _SearchClient();
+      controller.library = LibraryBackup(
+        rules: const [
+          {
+            'name': 'source',
+            'baseUrl': 'https://example.com/',
+            'searchURL': '/search?q=@keyword',
+            'searchList': '//li',
+            'searchName': '//a',
+            'searchResult': '//a',
+            'chapterRoads': '//ul',
+            'chapterResult': '//li/a',
+          },
+        ],
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SourcePage(
+            subject: const Subject({'id': 42, 'name': '测试'}),
+            controller: controller,
+            createClient: () => client,
+          ),
+        ),
+      );
+      client.requests.single.complete(
+        '<li><a href="/slow">慢片源</a></li><li><a href="/other">其他片源</a></li>',
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('慢片源'));
+      await tester.pump();
+      await tester.tap(find.text('其他片源'));
+      await tester.pump();
+      expect(client.children, hasLength(2));
+      expect(client.children.first.closed, isTrue);
+      expect(client.children.last.closed, isFalse);
+      expect(client.closed, isFalse);
+      client.children.first.requests.single.completeError(Exception('旧请求'));
+      await tester.pump();
+      expect(find.textContaining('旧请求'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      client.children.last.requests.single.completeError(Exception('当前请求'));
+      await tester.pump();
+      expect(find.textContaining('当前请求'), findsOneWidget);
+      expect(client.children.last.closed, isTrue);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('long histories use a lazy builder', (tester) async {
     controller.library = LibraryBackup(

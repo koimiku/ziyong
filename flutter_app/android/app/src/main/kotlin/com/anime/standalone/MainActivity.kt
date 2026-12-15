@@ -11,8 +11,14 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val installer = UpdateInstaller(this)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "anime/native").setMethodCallHandler { call, result ->
-            if (call.method == "legacySnapshot") legacySnapshot(result) else result.notImplemented()
+            when (call.method) {
+                "legacySnapshot" -> legacySnapshot(result)
+                "canInstallUpdates" -> result.success(installer.allowed())
+                "installUpdate" -> installer.install(call.argument<String>("version").orEmpty(), result)
+                else -> result.notImplemented()
+            }
         }
     }
     private fun legacySnapshot(result: MethodChannel.Result) {

@@ -62,6 +62,46 @@ void main() {
       expect(background, 1);
     },
   );
+  testWidgets('portrait opens at the playing episode and offers one-tap next', (
+    tester,
+  ) async {
+    (int, int)? chosen;
+    final lines = [
+      EpisodeLine(
+        '线路一',
+        List.generate(1000, (i) => Episode('第${i + 1}集', '$i')),
+      ),
+      const EpisodeLine('线路二', [Episode('特别篇', 'special')]),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 360,
+            height: 410,
+            child: EpisodePanel(
+              source: '测试来源',
+              lines: lines,
+              line: 0,
+              episode: 783,
+              onSelect: (l, e) => chosen = (l, e),
+              onClose: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('共 1000 集'), findsOneWidget);
+    expect(find.text('第784集'), findsNWidgets(2));
+    expect(find.text('第1集'), findsNothing);
+    await tester.tap(find.text('下一集'));
+    expect(chosen, (0, 784));
+    await tester.tap(find.text('线路二'));
+    await tester.pumpAndSettle();
+    expect(find.text('特别篇'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('episode panel builds lazily and selects the displayed line', (
     tester,
   ) async {

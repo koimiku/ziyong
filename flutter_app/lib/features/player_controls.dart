@@ -135,9 +135,12 @@ class _PlayerControlsState extends State<PlayerControls> {
       if (widget.visible) widget.timeline,
       scrub,
     ]);
-    final accent = Theme.of(context).brightness == Brightness.dark
-        ? Theme.of(context).colorScheme.primary
-        : const Color(0xffaacbff);
+    final colors = Theme.of(context).colorScheme;
+    final accent = Color.lerp(
+      colors.primary,
+      Colors.white,
+      colors.brightness == Brightness.dark ? .12 : .48,
+    )!;
     return SafeArea(
       top: false,
       bottom: widget.full,
@@ -276,7 +279,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                               listenable: updates,
                               builder: (context, _) => SliderTheme(
                                 data: SliderTheme.of(context).copyWith(
-                                  trackHeight: 3,
+                                  trackHeight: 4,
+                                  secondaryActiveTrackColor: Colors.white54,
                                   activeTrackColor: accent,
                                   inactiveTrackColor: Colors.white24,
                                   thumbColor: accent,
@@ -340,11 +344,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                                     ? null
                                     : widget.onPlay,
                               ),
-                              if (widget.full)
+                              if (widget.full || widget.onNext != null)
                                 icon(
                                   Icons.skip_next_rounded,
                                   '下一集',
-                                  widget.onNext,
+                                  widget.loading ? null : widget.onNext,
                                 ),
                               Expanded(
                                 child: FittedBox(
@@ -375,7 +379,12 @@ class _PlayerControlsState extends State<PlayerControls> {
                                     foregroundColor: Colors.white,
                                     minimumSize: const Size(56, 52),
                                   ),
-                                  child: Text('${widget.rate}×'),
+                                  child: Text(
+                                    '${widget.rate == widget.rate.roundToDouble() ? widget.rate.toInt() : widget.rate}×',
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
                                 ),
                                 TextButton.icon(
                                   onPressed: () {

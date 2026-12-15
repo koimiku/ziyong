@@ -40,11 +40,13 @@ List<Object> selectXPath(Node root, String expression) {
           output.addAll(parent.nodes.whereType<Text>());
           continue;
         }
+        if (parent.nodes.isEmpty) continue;
         var children = parent.nodes
             .whereType<Element>()
             .where((child) => tag == '*' || child.localName == tag)
             .toList();
         for (final predicate in predicates) {
+          if (children.isEmpty) break;
           final position = int.tryParse(predicate);
           if (position != null) {
             children = position > 0 && position <= children.length

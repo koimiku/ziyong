@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -297,6 +298,80 @@ void main() {
       throwsA(isA<SiteVerification>()),
     );
   });
+  test('chapter lookup and playback reuse the same HTTP connection', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final ports = <int>{};
+    final sub = server.listen((req) async {
+      ports.add(req.connectionInfo!.remotePort);
+      req.response.write('ok');
+      await req.response.close();
+    });
+    final owner = SiteClient();
+    try {
+      final origin = 'http://${server.address.address}:${server.port}';
+      expect(await owner.request(PreparedRequest('$origin/chapters')), 'ok');
+      final session = owner.fork();
+      expect(await session.request(PreparedRequest('$origin/episode')), 'ok');
+      session.close();
+      await expectLater(
+        session.request(PreparedRequest('$origin/closed')),
+        throwsA(isA<HttpException>()),
+      );
+      expect(await owner.request(PreparedRequest('$origin/next')), 'ok');
+      expect(ports, hasLength(1));
+    } finally {
+      owner.close();
+      await sub.cancel();
+      await server.close(force: true);
+    }
+  });
+  test(
+    'switching source cancels stalled requests but keeps the parent usable',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final origin = 'http://${server.address.address}:${server.port}';
+      final owner = SiteClient();
+      final arrived = <String, Completer<void>>{
+        '/pending': Completer<void>(),
+        '/partial': Completer<void>(),
+      };
+      final sub = server.listen((req) async {
+        final path = req.uri.path;
+        if (path == '/ok') {
+          req.response.write('ok');
+          await req.response.close();
+          return;
+        }
+        if (path == '/partial') {
+          req.response.write('partial');
+          await req.response.flush();
+        }
+        arrived[path]!.complete();
+      });
+      try {
+        for (final entry in arrived.entries) {
+          final attempt = owner.fork();
+          final result = expectLater(
+            attempt
+                .request(PreparedRequest(origin + entry.key))
+                .timeout(const Duration(seconds: 3)),
+            throwsA(isA<HttpException>()),
+          );
+          await entry.value.future;
+          if (entry.key == '/partial') {
+            await Future<void>.delayed(const Duration(milliseconds: 50));
+          }
+          attempt.close();
+          await result;
+          expect(await owner.request(PreparedRequest('$origin/ok')), 'ok');
+        }
+      } finally {
+        owner.close();
+        await sub.cancel();
+        await server.close(force: true);
+      }
+    },
+  );
   test('HTTP redirects carry scoped cookies and fail after close', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final origin = 'http://${server.address.address}:${server.port}';

@@ -38,7 +38,8 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
 
   // Finish in-flight requests, but don't compete with video for new connections.
   void updateVisibility(AppLifecycleState? state) {
-    if (!currentRoute ||
+    if (opening != null ||
+        !currentRoute ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
@@ -61,11 +62,12 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
       updateVisibility(state);
 
   late final query = TextEditingController(text: widget.subject.title);
-  SiteClient? client;
+  SiteClient? client, chapterClient;
   final hits = <String, List<SourceHit>>{};
   final errors = <String, Object>{};
   int generation = 0, pending = 0, openingGeneration = 0;
-  String selected = '', opening = '';
+  String selected = '';
+  SourceHit? opening;
   List<JsonMap>? cachedInput;
   List<SourceRule> cachedRules = [];
   List<SourceRule> get rules {
@@ -113,6 +115,7 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
     generation++;
     openingGeneration++;
     resumeSearch?.complete();
+    chapterClient?.close();
     client?.close();
     query.dispose();
     super.dispose();
@@ -122,14 +125,31 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
     final keyword = query.text.trim();
     if (keyword.isEmpty) return;
     openingGeneration++;
-    opening = '';
+    opening = null;
+    chapterClient?.close();
+    chapterClient = null;
     client?.close();
+    updateVisibility(WidgetsBinding.instance.lifecycleState);
     final transport = client = widget.createClient();
     final engine = RuleEngine(transport.request);
     final current = ++generation;
-    final sources = rules
-        .where((rule) => selected.isEmpty || rule.name == selected)
-        .toList();
+    final progress = widget.controller.library.history
+        .where((row) => '${row['id']}' == widget.subject.id)
+        .firstOrNull?['progress'];
+    final previous = progress is Map ? progress['sourceName'] : null;
+    final active = rules.where(
+      (rule) => selected.isEmpty || rule.name == selected,
+    );
+    // Start the last working source first, followed by lightweight JSON lookups.
+    final sources = [
+      ...active.where((r) => r.name == previous),
+      ...active.where(
+        (r) => r.name != previous && r.text('searchMode') == 'api',
+      ),
+      ...active.where(
+        (r) => r.name != previous && r.text('searchMode') != 'api',
+      ),
+    ];
     setState(() {
       hits.clear();
       errors.clear();
@@ -180,17 +200,21 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
 
   Future<void> open(SourceHit hit) async {
     final current = ++openingGeneration;
-    setState(() => opening = hit.source);
+    chapterClient?.close();
+    setState(() => opening = hit);
+    updateVisibility(WidgetsBinding.instance.lifecycleState);
     try {
       final transport = client;
       if (transport == null) return;
-      final lines = await RuleEngine(transport.request)
+      final chapters = chapterClient = transport.fork();
+      final lines = await RuleEngine(chapters.request)
           .chapters(hit.rule, hit.source);
       if (!mounted || current != openingGeneration) return;
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
           builder: (_) => WatchPage(
+            connection: transport,
             subject: widget.subject,
             source: hit,
             lines: lines,
@@ -207,22 +231,29 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         await open(hit);
       }
     } catch (error) {
-      if (mounted) {
+      if (mounted && current == openingGeneration) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$error')));
       }
     } finally {
-      if (mounted && current == openingGeneration) setState(() => opening = '');
+      if (mounted && current == openingGeneration) {
+        chapterClient?.close();
+        chapterClient = null;
+        setState(() => opening = null);
+        updateVisibility(WidgetsBinding.instance.lifecycleState);
+      }
     }
   }
 
   Widget results() {
     final rows = <Object>[
+      // Append successful groups in arrival order, keeping existing taps stable.
+      for (final group in hits.values)
+        if (group.isNotEmpty) ...[group.first.rule, ...group],
       for (final rule in rules)
-        if (selected.isEmpty || selected == rule.name) ...[
+        if ((selected.isEmpty || selected == rule.name) &&
+            (hits[rule.name]?.isEmpty ?? true))
           rule,
-          ...?hits[rule.name],
-        ],
     ];
     return ListView.builder(
       padding: const EdgeInsets.only(bottom: 24),
@@ -232,7 +263,7 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         if (row case final SourceRule rule) {
           return ListTile(
             title: Text(
-              rule.name,
+              rule.label,
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             subtitle: Text(
@@ -260,14 +291,14 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         return ListTile(
           contentPadding: const EdgeInsets.only(left: 32, right: 20),
           title: Text(hit.name),
-          trailing: opening == hit.source
+          trailing: identical(opening, hit)
               ? const SizedBox(
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.chevron_right_rounded),
-          onTap: opening.isEmpty ? () => open(hit) : null,
+          onTap: identical(opening, hit) ? null : () => open(hit),
         );
       },
     );
