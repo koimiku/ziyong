@@ -220,11 +220,11 @@ class PhoneServer {
         if (media == null) {
           probe?.cancel();
           final detector = probe = MediaProbe();
-          final url = await detector.resolve(source, page);
-          if (url != null) {
-            media = ResolvedMedia(url, {
-              ...await transport.playbackHeaders(source, url, page),
-              ...detector.resolvedHeaders,
+          final found = await detector.resolve(source, page);
+          if (found != null) {
+            media = ResolvedMedia(found.url, {
+              ...await transport.playbackHeaders(source, found.url, page),
+              ...found.headers,
             });
           }
         }

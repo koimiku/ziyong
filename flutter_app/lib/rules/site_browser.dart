@@ -6,35 +6,33 @@ import 'rule_engine.dart';
 import 'site_client.dart';
 
 class MediaProbe {
-  HeadlessInAppWebView? _browser;
-  Completer<String?>? _result;
-  bool _cancelled = false;
-  Map<String, String> resolvedHeaders = {};
-  Future<String?> resolve(
+  final _result = Completer<ResolvedMedia?>();
+
+  Future<ResolvedMedia?> resolve(
     SourceRule rule,
     String page, {
     Map<String, String> headers = const {},
   }) async {
     await prepareSiteBrowser();
-    if (_cancelled) return null;
-    final result = _result = Completer<String?>();
+    if (_result.isCompleted) return null;
     void found(String url, [Map<String, String>? headers]) {
-      if (!result.isCompleted && !_cancelled && isPlaybackCandidate(url)) {
+      if (!_result.isCompleted && isPlaybackCandidate(url)) {
         const names = {
           'referer': 'Referer',
           'user-agent': 'User-Agent',
           'origin': 'Origin',
         };
-        resolvedHeaders = {
-          for (final entry in (headers ?? <String, String>{}).entries)
-            if (names.containsKey(entry.key.toLowerCase()))
-              names[entry.key.toLowerCase()]!: entry.value,
-        };
-        result.complete(url);
+        _result.complete(
+          ResolvedMedia(url, {
+            for (final entry in (headers ?? <String, String>{}).entries)
+              if (names.containsKey(entry.key.toLowerCase()))
+                names[entry.key.toLowerCase()]!: entry.value,
+          }, fromBrowser: true),
+        );
       }
     }
 
-    final browser = _browser = HeadlessInAppWebView(
+    final browser = HeadlessInAppWebView(
       webViewEnvironment: siteWebEnvironment,
       initialUrlRequest: URLRequest(
         url: WebUri(page),
@@ -65,12 +63,10 @@ class MediaProbe {
         );
       },
       onReceivedError: (_, request, error) {
-        if (request.isForMainFrame == true && !result.isCompleted) {
-          result.complete(null);
-        }
+        if (request.isForMainFrame == true) cancel();
       },
       onLoadStop: (controller, _) async {
-        if (result.isCompleted) return;
+        if (_result.isCompleted) return;
         await controller.evaluateJavascript(
           source: r'''
           (() => {
@@ -101,21 +97,17 @@ class MediaProbe {
     );
     try {
       await browser.run().timeout(const Duration(seconds: 10));
-      return await result.future.timeout(
+      return await _result.future.timeout(
         const Duration(seconds: 18),
         onTimeout: () => null,
       );
     } finally {
+      cancel();
       await browser.dispose();
-      if (identical(_browser, browser)) _browser = null;
     }
   }
 
   void cancel() {
-    _cancelled = true;
-    if (_result case final result? when !result.isCompleted) {
-      result.complete(null);
-    }
-    // resolve owns disposal, including cancellation while run is pending.
+    if (!_result.isCompleted) _result.complete(null);
   }
 }

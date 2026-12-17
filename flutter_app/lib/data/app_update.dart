@@ -8,7 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-const appVersion = '1.6.10';
+const appVersion = '1.6.11';
 const releasesUrl = 'https://github.com/koimiku/ziyong/releases';
 const _timeout = Duration(seconds: 30);
 final _tag = RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$');

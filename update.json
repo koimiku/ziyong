@@ -1,8 +1,8 @@
 {
-  "version": "1.6.10",
-  "name": "v1.6.10",
-  "notes": "优化视频解析和片源切换，播放中断时尝试从断点重连。按番名、别名、季度和版本筛选搜索结果，支持查看全部结果。精简选源和线路界面，修复剧集顺序变化后续播错集的问题。",
-  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.10",
-  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.10/app-release.apk",
-  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.10/anime-1.6.10-windows-x64.zip"
+  "version": "1.6.11",
+  "name": "v1.6.11",
+  "notes": "精简播放器手势、控制栏和提示层，统一快进、快退和进度定位。搜索与选集复用同一套解析和验证逻辑，网页解析统一返回媒体地址与播放请求头。",
+  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.11",
+  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.11/app-release.apk",
+  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.11/anime-1.6.11-windows-x64.zip"
 }

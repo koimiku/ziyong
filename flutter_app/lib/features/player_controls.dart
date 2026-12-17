@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 const playerControlsTimeout = Duration(seconds: 8);
+String playbackClock(Duration value) =>
+    '${value.inMinutes.toString().padLeft(2, '0')}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
+
 Duration controlsTimeout({required bool fullscreen}) =>
     fullscreen ? const Duration(seconds: 6) : playerControlsTimeout;
 
@@ -89,8 +92,6 @@ class _PlayerControlsState extends State<PlayerControls> {
         end > 0 ? end : 1.0,
       );
 
-  String clock(Duration value) =>
-      '${value.inMinutes.toString().padLeft(2, '0')}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
   Widget region(Widget child) => ControlHitRegion(
     onStart: widget.onSeekStart,
     onEnd: widget.onActivity,
@@ -357,7 +358,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                   child: ListenableBuilder(
                                     listenable: updates,
                                     builder: (context, _) => Text(
-                                      '${clock(Duration(milliseconds: value.toInt()))} / ${clock(widget.timeline.duration)}',
+                                      '${playbackClock(Duration(milliseconds: value.toInt()))} / ${playbackClock(widget.timeline.duration)}',
                                       style: const TextStyle(
                                         color: Colors.white,
                                         fontSize: 12,

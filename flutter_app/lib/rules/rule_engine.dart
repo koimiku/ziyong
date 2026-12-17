@@ -185,9 +185,25 @@ PreparedRequest apiRequest(SourceRule rule, JsonMap config, JsonMap variables) {
 class RuleEngine {
   const RuleEngine(this.request);
   final RuleRequest request;
-  Future<String> fetch(SourceRule rule, PreparedRequest prepared) async {
+
+  Future<List<JsonMap>> _rows(
+    SourceRule rule,
+    PreparedRequest prepared, {
+    String? source,
+  }) async {
     final raw = await request(prepared);
-    return raw;
+    final message = {
+      'rule': rule.data,
+      'raw': raw,
+      'url': prepared.url,
+      'kind': source == null ? 'search' : 'chapters',
+      'source': ?source,
+    };
+    final parsed = raw.length > 8000
+        ? await compute(parseRuleDocument, message)
+        : parseRuleDocument(message);
+    if (parsed['verify'] == true) throw SiteVerification(rule, prepared.url);
+    return (parsed['rows'] as List).cast<JsonMap>();
   }
 
   Future<List<SourceHit>> search(SourceRule rule, String keyword) async {
@@ -220,21 +236,8 @@ class RuleEngine {
               headers: rule.headers(uri.toString()),
             );
     }
-    final raw = await fetch(rule, prepared);
-    final message = {
-      'rule': rule.data,
-      'raw': raw,
-      'url': prepared.url,
-      'kind': 'search',
-    };
-    final parsed = raw.length > 8000
-        ? await compute(parseRuleDocument, message)
-        : parseRuleDocument(message);
-    if (parsed['verify'] == true) throw SiteVerification(rule, prepared.url);
-    return (parsed['rows'] as List)
-        .cast<JsonMap>()
-        .map((row) => SourceHit(rule, row['name'], row['url']))
-        .toList();
+    final rows = await _rows(rule, prepared);
+    return rows.map((row) => SourceHit(rule, row['name'], row['url'])).toList();
   }
 
   Future<List<EpisodeLine>> chapters(SourceRule rule, String source) async {
@@ -251,30 +254,14 @@ class RuleEngine {
             ),
             headers: rule.headers(absoluteUrl(rule.baseUrl, source)),
           );
-    final raw = await fetch(rule, prepared);
-    final message = {
-      'rule': rule.data,
-      'raw': raw,
-      'url': prepared.url,
-      'kind': 'chapters',
-      'source': source,
-    };
-    final parsed = raw.length > 8000
-        ? await compute(parseRuleDocument, message)
-        : parseRuleDocument(message);
-    if (parsed['verify'] == true) throw SiteVerification(rule, prepared.url);
-    final lines = (parsed['rows'] as List)
-        .cast<JsonMap>()
-        .map(
-          (row) => EpisodeLine(
-            row['name'],
-            (row['episodes'] as List)
-                .cast<JsonMap>()
-                .map((ep) => Episode(ep['name'], ep['url']))
-                .toList(),
-          ),
-        )
-        .toList();
+    final rows = await _rows(rule, prepared, source: source);
+    final lines = [
+      for (final row in rows)
+        EpisodeLine(row['name'], [
+          for (final ep in row['episodes'] as List)
+            Episode(ep['name'], ep['url']),
+        ]),
+    ];
     if (lines.isEmpty && rule.data['singleEpisodeFallback'] == true) {
       return [
         EpisodeLine(rule.name, [
@@ -319,10 +306,7 @@ class RuleEngine {
     if (isMediaUrl(url)) {
       return ResolvedMedia(url, rule.headers(url, playback: true));
     }
-    final raw = await fetch(
-      rule,
-      PreparedRequest(url, headers: rule.headers(url)),
-    );
+    final raw = await request(PreparedRequest(url, headers: rule.headers(url)));
     final found = extractMedia(raw, page: url);
     if (rule.name == 'xgcartoon') {
       final id = RegExp(r'pframe\.xgcartoon\.com/player\.htm\?vid=([a-f0-9-]+)')

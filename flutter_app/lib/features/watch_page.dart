@@ -88,7 +88,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   final loadingLabel = ValueNotifier('正在连接片源');
   BoxFit fit = BoxFit.contain;
   AudioSession? audioSession;
-  Episode get current => widget.lines[line].episodes[episode];
+  EpisodeLine get currentLine => widget.lines[line];
+  Episode get current => currentLine.episodes[episode];
+  bool get hasNext => episode + 1 < currentLine.episodes.length;
 
   @override
   void initState() {
@@ -213,7 +215,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
             error == null &&
             active &&
             recovery.completed(duration) &&
-            episode + 1 < widget.lines[line].episodes.length) {
+            hasNext) {
           unawaited(load(line, episode + 1));
         }
       }),
@@ -249,6 +251,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   Future<void> togglePlayback() async {
+    showControls();
     if (playing) {
       await pausePlayback();
     } else {
@@ -450,18 +453,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
               loadingLabel.value = forceBrowser ? '正在重新获取播放地址' : '正在解析播放地址';
               final cookie = await transport.cookies(Uri.parse(page));
               if (!mounted || token != generation) return null;
-              final url = await detector.resolve(
+              return detector.resolve(
                 rule,
                 page,
                 headers: {if (cookie.isNotEmpty) 'Cookie': cookie},
               );
-              return url == null
-                  ? null
-                  : ResolvedMedia(
-                      url,
-                      detector.resolvedHeaders,
-                      fromBrowser: true,
-                    );
             },
           );
         } finally {
@@ -546,34 +542,30 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         }
       }
       unawaited(WakelockPlus.disable());
-      unawaited(
-        ScreenBrightness.instance.resetApplicationScreenBrightness().catchError(
-          (Object _) {},
-        ),
-      );
+      resetBrightness();
     }
   }
+
+  void resetBrightness() => unawaited(
+    ScreenBrightness.instance.resetApplicationScreenBrightness().catchError(
+      (Object _) {},
+    ),
+  );
+
+  bool get canHideControls =>
+      (full || playing) &&
+      !loading &&
+      error == null &&
+      controlPanels == 0 &&
+      !touchingControls;
 
   void showControls() {
     if (!mounted || !active) return;
     hideTimer?.cancel();
-    if (mounted && !visible) setState(() => visible = true);
-    if ((!full && !playing) ||
-        loading ||
-        error != null ||
-        controlPanels > 0 ||
-        touchingControls) {
-      return;
-    }
+    if (!visible) setState(() => visible = true);
+    if (!canHideControls) return;
     hideTimer = Timer(controlsTimeout(fullscreen: full), () {
-      if (mounted &&
-          (full || playing) &&
-          !loading &&
-          error == null &&
-          controlPanels == 0 &&
-          !touchingControls) {
-        setState(() => visible = false);
-      }
+      if (mounted && canHideControls) setState(() => visible = false);
     });
   }
 
@@ -644,24 +636,28 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     }
   }
 
+  ThemeData get panelTheme {
+    final theme = Theme.of(context);
+    if (!full) return theme;
+    return ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: theme.colorScheme.primary,
+        brightness: Brightness.dark,
+      ),
+      scaffoldBackgroundColor: const Color(0xff181c24),
+    );
+  }
+
   Future<void> playerSheet(WidgetBuilder builder) async {
+    final theme = panelTheme;
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       showDragHandle: true,
-      backgroundColor: full ? const Color(0xff181c24) : null,
+      backgroundColor: full ? theme.scaffoldBackgroundColor : null,
       builder: (_) => Theme(
-        data: full
-            ? ThemeData(
-                colorScheme: ColorScheme.fromSeed(
-                  seedColor: Theme.of(context).colorScheme.primary,
-                  brightness: Brightness.dark,
-                ),
-                useMaterial3: true,
-                scaffoldBackgroundColor: const Color(0xff181c24),
-              )
-            : Theme.of(context),
+        data: theme,
         child: Builder(builder: builder),
       ),
     );
@@ -692,7 +688,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   Future<void> chooseEpisode() => withControlsHeld(chooseEpisodePanel);
 
   Future<void> chooseEpisodePanel() async {
-    hideTimer?.cancel();
     (int, int)? selection;
     Widget panel(BuildContext context) => EpisodePanel(
       lines: widget.lines,
@@ -726,12 +721,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
           child: SizedBox(
             width: MediaQuery.sizeOf(context).width.clamp(0, 400).toDouble(),
             child: Theme(
-              data: ThemeData(
-                colorScheme: ColorScheme.fromSeed(
-                  seedColor: Theme.of(this.context).colorScheme.primary,
-                  brightness: Brightness.dark,
-                ),
-              ),
+              data: panelTheme,
               child: Material(
                 color: const Color(0xff181c24),
                 child: SafeArea(child: panel(context)),
@@ -751,13 +741,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     if (mounted && selection != null) {
       selectEpisode(selection!.$1, selection!.$2);
     }
-    showControls();
   }
 
   Future<void> playbackSettings() => withControlsHeld(playbackSettingsPanel);
 
   Future<void> playbackSettingsPanel() async {
-    hideTimer?.cancel();
     await playerSheet(
       (sheetContext) => StatefulBuilder(
         builder: (sheetContext, update) => SafeArea(
@@ -934,7 +922,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         ),
       ),
     );
-    showControls();
   }
 
   Future<void> startLevel(bool volume) async {
@@ -983,11 +970,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     unawaited(audioSession?.setActive(false));
     unawaited(WakelockPlus.disable());
     VolumeController.instance.showSystemUI = true;
-    unawaited(
-      ScreenBrightness.instance.resetApplicationScreenBrightness().catchError(
-        (Object _) {},
-      ),
-    );
+    resetBrightness();
     if (Platform.isWindows && full) {
       unawaited(windowManager.setFullScreen(false));
     }
@@ -1001,8 +984,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
-  String clock(Duration value) =>
-      '${value.inMinutes.toString().padLeft(2, '0')}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
   Widget action(IconData icon, String tooltip, VoidCallback callback) =>
       IconButton(
         color: Colors.white,
@@ -1015,435 +996,324 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         icon: Icon(icon),
       );
 
-  @override
-  Widget build(BuildContext context) {
-    // Wait for Android's landscape metrics before expanding the existing surface.
-    final expanded = full;
-    return PopScope(
-      canPop: !full && !locked,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && !locked) unawaited(fullscreen(false));
+  void seek(Duration target) =>
+      unawaited(player.seek(seekPosition(target, duration)));
+
+  void jump(int seconds) {
+    seek(position + Duration(seconds: seconds));
+    showControls();
+  }
+
+  void endSeek({bool commit = false}) {
+    final target = dragPosition;
+    if (target == null) return;
+    if (commit) seek(target);
+    dragPosition = null;
+    gestureLabel.value = '';
+    releaseControls();
+  }
+
+  void endLevel() {
+    if (adjustingVolume == null) return;
+    adjustingVolume = null;
+    gestureLabel.value = '';
+    releaseControls();
+  }
+
+  Widget gestures(double width) {
+    final disabled = locked || loading;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        if (locked || !visible) {
+          showControls();
+        } else {
+          hideTimer?.cancel();
+          setState(() => visible = false);
+        }
       },
-      child: CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.space): () {
-            if (!locked) {
-              unawaited(togglePlayback());
-              showControls();
-            }
-          },
-          const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-            if (!locked) {
-              unawaited(
-                player.seek(
-                  seekPosition(
-                    position + const Duration(seconds: 10),
-                    duration,
-                  ),
-                ),
+      onDoubleTap: locked ? null : togglePlayback,
+      onHorizontalDragStart: disabled
+          ? null
+          : (_) {
+              dragPosition = position;
+              holdControls();
+            },
+      onHorizontalDragUpdate: disabled
+          ? null
+          : (details) {
+              final delta = Duration(
+                milliseconds: (details.delta.dx / width * 120000).round(),
               );
-              showControls();
-            }
-          },
-          const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-            if (!locked) {
-              unawaited(
-                player.seek(
-                  seekPosition(
-                    position - const Duration(seconds: 10),
-                    duration,
-                  ),
-                ),
+              dragPosition = seekPosition(
+                (dragPosition ?? position) + delta,
+                duration,
               );
-              showControls();
-            }
-          },
-          const SingleActivator(LogicalKeyboardKey.keyF): () {
-            if (!locked) unawaited(fullscreen(!full));
-          },
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (!locked && full) unawaited(fullscreen(false));
-          },
-        },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            backgroundColor: expanded ? Colors.black : null,
-            appBar: full
-                ? null
-                : AppBar(
-                    title: Text(
-                      widget.subject.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.titleMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-            body: LayoutBuilder(
-              builder: (context, constraints) {
-                final height = expanded
-                    ? constraints.maxHeight
-                    : (constraints.maxWidth * 9 / 16).clamp(
-                        constraints.maxHeight.clamp(0.0, 180.0),
-                        (constraints.maxHeight - 64).clamp(
-                          constraints.maxHeight.clamp(0.0, 180.0),
-                          constraints.maxHeight,
-                        ),
-                      );
-                return Stack(
-                  children: [
-                    if (!expanded)
-                      Positioned(
-                        top: height,
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: SafeArea(
-                          top: false,
-                          child: Align(
-                            alignment: Alignment.topCenter,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 960),
-                              child: EpisodePanel(
-                                source: widget.source.rule.label,
-                                lines: widget.lines,
-                                line: line,
-                                episode: episode,
-                                onClose: chooseEpisode,
-                                onSelect: selectEpisode,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      height: height,
-                      child: ColoredBox(
-                        color: Colors.black,
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            Video(
-                              controller: video,
-                              controls: NoVideoControls,
-                              fit: fit,
-                              wakelock: false,
-                              pauseUponEnteringBackgroundMode: false,
-                              resumeUponEnteringForegroundMode: false,
-                            ),
-                            Positioned.fill(
-                              top: expanded ? 48 : 0,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () {
-                                  if (locked) {
-                                    showControls();
-                                  } else {
-                                    setState(() => visible = !visible);
-                                    hideTimer?.cancel();
-                                    if (visible) showControls();
-                                  }
-                                },
-                                onDoubleTap: locked
-                                    ? null
-                                    : () {
-                                        unawaited(togglePlayback());
-                                        showControls();
-                                      },
-                                onHorizontalDragStart: locked || loading
-                                    ? null
-                                    : (_) {
-                                        dragPosition = position;
-                                        holdControls();
-                                      },
-                                onHorizontalDragUpdate: locked || loading
-                                    ? null
-                                    : (details) {
-                                        dragPosition = seekPosition(
-                                          (dragPosition ?? position) +
-                                              Duration(
-                                                milliseconds:
-                                                    (details.delta.dx /
-                                                            constraints
-                                                                .maxWidth *
-                                                            120000)
-                                                        .round(),
-                                              ),
-                                          duration,
-                                        );
-                                        gestureLabel.value = clock(
-                                          dragPosition!,
-                                        );
-                                      },
-                                onHorizontalDragEnd: locked || loading
-                                    ? null
-                                    : (_) {
-                                        if (dragPosition case final target?) {
-                                          unawaited(player.seek(target));
-                                        }
-                                        dragPosition = null;
-                                        gestureLabel.value = '';
-                                        releaseControls();
-                                      },
-                                onHorizontalDragCancel: () {
-                                  if (dragPosition == null) return;
-                                  dragPosition = null;
-                                  gestureLabel.value = '';
-                                  releaseControls();
-                                },
-                                onVerticalDragStart: locked || loading
-                                    ? null
-                                    : (details) {
-                                        holdControls();
-                                        unawaited(
-                                          startLevel(
-                                            details.localPosition.dx >
-                                                constraints.maxWidth / 2,
-                                          ),
-                                        );
-                                      },
-                                onVerticalDragUpdate: locked || loading
-                                    ? null
-                                    : (details) =>
-                                          updateLevel(details.delta.dy),
-                                onVerticalDragEnd: locked
-                                    ? null
-                                    : (_) {
-                                        adjustingVolume = null;
-                                        gestureLabel.value = '';
-                                        releaseControls();
-                                      },
-                                onVerticalDragCancel: () {
-                                  if (adjustingVolume == null) return;
-                                  adjustingVolume = null;
-                                  gestureLabel.value = '';
-                                  releaseControls();
-                                },
-                                onLongPressStart: locked || loading
-                                    ? null
-                                    : (_) {
-                                        unawaited(player.setRate(2));
-                                        gestureLabel.value = '2×';
-                                      },
-                                onLongPressEnd: locked
-                                    ? null
-                                    : (_) {
-                                        unawaited(player.setRate(rate));
-                                        gestureLabel.value = '';
-                                      },
-                              ),
-                            ),
-                            if ((loading || buffering) &&
-                                error == null &&
-                                playbackNotice == null)
-                              IgnorePointer(
-                                child: Center(
-                                  child: ValueListenableBuilder<String>(
-                                    valueListenable: loadingLabel,
-                                    builder: (context, label, _) =>
-                                        DecoratedBox(
-                                          decoration: BoxDecoration(
-                                            color: Colors.black54,
-                                            borderRadius: BorderRadius.circular(
-                                              20,
-                                            ),
-                                          ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 16,
-                                              vertical: 9,
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                const SizedBox.square(
-                                                  dimension: 16,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                        color: Colors.white,
-                                                      ),
-                                                ),
-                                                const SizedBox(width: 10),
-                                                Text(
-                                                  loading ? label : '正在缓冲',
-                                                  style: const TextStyle(
-                                                    color: Colors.white,
-                                                    fontSize: 13,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                  ),
-                                ),
-                              ),
-                            ValueListenableBuilder<String>(
-                              valueListenable: gestureLabel,
-                              builder: (context, label, _) => label.isEmpty
-                                  ? const SizedBox.shrink()
-                                  : IgnorePointer(
-                                      child: Center(
-                                        child: Card(
-                                          color: Colors.black87,
-                                          child: Padding(
-                                            padding: const EdgeInsets.all(16),
-                                            child: Text(
-                                              label,
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 22,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                            if (error != null && !locked)
-                              Align(
-                                alignment: Alignment.topLeft,
-                                child: action(
-                                  Icons.arrow_back,
-                                  full ? '退出全屏' : '返回',
-                                  () {
-                                    if (full) {
-                                      unawaited(fullscreen(false));
-                                    } else {
-                                      Navigator.pop(context);
-                                    }
-                                  },
-                                ),
-                              ),
-                            if (playbackNotice != null && error == null)
-                              Center(
-                                child: Card(
-                                  color: Colors.black87,
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(16),
-                                    child: Text(
-                                      playbackNotice!,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            if (error != null)
-                              Center(
-                                child: Padding(
-                                  padding: const EdgeInsets.all(24),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        '$error',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                        ),
-                                        textAlign: TextAlign.center,
-                                      ),
-                                      const SizedBox(height: 12),
-                                      Wrap(
-                                        alignment: WrapAlignment.center,
-                                        spacing: 8,
-                                        children: [
-                                          FilledButton(
-                                            onPressed: retry,
-                                            child: Text(
-                                              error is SiteVerification
-                                                  ? '完成网站验证'
-                                                  : '重试',
-                                            ),
-                                          ),
-                                          if (widget.lines.length > 1 ||
-                                              widget
-                                                      .lines[line]
-                                                      .episodes
-                                                      .length >
-                                                  1)
-                                            FilledButton.tonal(
-                                              onPressed: chooseEpisode,
-                                              child: Text(
-                                                widget.lines.length > 1
-                                                    ? '换线路'
-                                                    : '选集',
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            if (!locked)
-                              PlayerControls(
-                                full: full,
-                                timeline: timeline,
-                                failed: error != null,
-                                onNext:
-                                    episode + 1 <
-                                        widget.lines[line].episodes.length
-                                    ? () => unawaited(load(line, episode + 1))
-                                    : null,
-                                visible: visible && error == null,
-                                playing: playing,
-                                loading: loading,
-                                rate: rate,
-                                title: widget.subject.title,
-                                subtitle:
-                                    '${widget.source.rule.label} · ${current.name}',
-                                onPlay: () {
-                                  unawaited(togglePlayback());
-                                  showControls();
-                                },
-                                onFullscreen: () =>
-                                    unawaited(fullscreen(!full)),
-                                onEpisodes: chooseEpisode,
-                                onSettings: playbackSettings,
-                                onSkip: () => unawaited(
-                                  player.seek(
-                                    seekPosition(
-                                      position + const Duration(seconds: 85),
-                                      duration,
-                                    ),
-                                  ),
-                                ),
-                                onSeek: (value) => unawaited(
-                                  player.seek(seekPosition(value, duration)),
-                                ),
-                                onSeekStart: holdControls,
-                                onActivity: releaseControls,
-                              ),
-                            if (expanded && visible)
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: action(
-                                  locked ? Icons.lock : Icons.lock_open,
-                                  locked ? '解锁' : '锁定',
-                                  () {
-                                    setState(() => locked = !locked);
-                                    showControls();
-                                  },
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
+              gestureLabel.value = playbackClock(dragPosition!);
+            },
+      onHorizontalDragEnd: disabled ? null : (_) => endSeek(commit: true),
+      onHorizontalDragCancel: endSeek,
+      onVerticalDragStart: disabled
+          ? null
+          : (details) {
+              holdControls();
+              unawaited(startLevel(details.localPosition.dx > width / 2));
+            },
+      onVerticalDragUpdate: disabled
+          ? null
+          : (details) => updateLevel(details.delta.dy),
+      onVerticalDragEnd: locked ? null : (_) => endLevel(),
+      onVerticalDragCancel: endLevel,
+      onLongPressStart: disabled
+          ? null
+          : (_) {
+              unawaited(player.setRate(2));
+              gestureLabel.value = '2×';
+            },
+      onLongPressEnd: locked
+          ? null
+          : (_) {
+              unawaited(player.setRate(rate));
+              gestureLabel.value = '';
+            },
+    );
+  }
+
+  Widget notice(String text, {double? fontSize}) => Center(
+    child: Card(
+      color: Colors.black87,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Text(
+          text,
+          style: TextStyle(color: Colors.white, fontSize: fontSize),
+        ),
+      ),
+    ),
+  );
+
+  Widget loadingIndicator() => IgnorePointer(
+    child: Center(
+      child: ValueListenableBuilder<String>(
+        valueListenable: loadingLabel,
+        builder: (_, label, _) => Container(
+          decoration: BoxDecoration(
+            color: Colors.black54,
+            borderRadius: BorderRadius.circular(20),
           ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox.square(
+                dimension: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                loading ? label : '正在缓冲',
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Widget failurePanel() {
+    final multipleLines = widget.lines.length > 1;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '$error',
+              style: const TextStyle(color: Colors.white),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                FilledButton(
+                  onPressed: retry,
+                  child: Text(error is SiteVerification ? '完成网站验证' : '重试'),
+                ),
+                if (multipleLines || currentLine.episodes.length > 1)
+                  FilledButton.tonal(
+                    onPressed: chooseEpisode,
+                    child: Text(multipleLines ? '换线路' : '选集'),
+                  ),
+              ],
+            ),
+          ],
         ),
       ),
     );
   }
+
+  Widget controls() => PlayerControls(
+    full: full,
+    timeline: timeline,
+    failed: error != null,
+    onNext: hasNext ? () => unawaited(load(line, episode + 1)) : null,
+    visible: visible && error == null,
+    playing: playing,
+    loading: loading,
+    rate: rate,
+    title: widget.subject.title,
+    subtitle: '${widget.source.rule.label} · ${current.name}',
+    onPlay: togglePlayback,
+    onFullscreen: () => fullscreen(!full),
+    onEpisodes: chooseEpisode,
+    onSettings: playbackSettings,
+    onSkip: () => jump(85),
+    onSeek: seek,
+    onSeekStart: holdControls,
+    onActivity: releaseControls,
+  );
+
+  Widget videoSurface(double width) => ColoredBox(
+    color: Colors.black,
+    child: Stack(
+      fit: StackFit.expand,
+      children: [
+        Video(
+          controller: video,
+          controls: NoVideoControls,
+          fit: fit,
+          wakelock: false,
+          pauseUponEnteringBackgroundMode: false,
+          resumeUponEnteringForegroundMode: false,
+        ),
+        Positioned.fill(top: full ? 48 : 0, child: gestures(width)),
+        if ((loading || buffering) && error == null && playbackNotice == null)
+          loadingIndicator(),
+        ValueListenableBuilder<String>(
+          valueListenable: gestureLabel,
+          builder: (_, label, _) => label.isEmpty
+              ? const SizedBox.shrink()
+              : IgnorePointer(child: notice(label, fontSize: 22)),
+        ),
+        if (error != null && !locked)
+          Align(
+            alignment: Alignment.topLeft,
+            child: action(Icons.arrow_back, full ? '退出全屏' : '返回', () {
+              if (full) {
+                unawaited(fullscreen(false));
+              } else {
+                Navigator.pop(context);
+              }
+            }),
+          ),
+        if (error != null)
+          failurePanel()
+        else if (playbackNotice != null)
+          notice(playbackNotice!),
+        if (!locked) controls(),
+        if (full && visible)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: action(
+              locked ? Icons.lock : Icons.lock_open,
+              locked ? '解锁' : '锁定',
+              () {
+                setState(() => locked = !locked);
+                showControls();
+              },
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget playerLayout(BuildContext context, BoxConstraints constraints) {
+    final height = constraints.maxHeight;
+    final minHeight = height.clamp(0.0, 180.0);
+    final videoHeight = full
+        ? height
+        : (constraints.maxWidth * 9 / 16).clamp(
+            minHeight,
+            (height - 64).clamp(minHeight, height),
+          );
+    return Stack(
+      children: [
+        if (!full)
+          Positioned.fill(
+            top: videoHeight,
+            child: SafeArea(
+              top: false,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 960),
+                  child: EpisodePanel(
+                    source: widget.source.rule.label,
+                    lines: widget.lines,
+                    line: line,
+                    episode: episode,
+                    onClose: chooseEpisode,
+                    onSelect: selectEpisode,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: videoHeight,
+          child: videoSurface(constraints.maxWidth),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !full && !locked,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && !locked) unawaited(fullscreen(false));
+    },
+    child: CallbackShortcuts(
+      bindings: {
+        if (!locked) ...{
+          const SingleActivator(LogicalKeyboardKey.space): togglePlayback,
+          const SingleActivator(LogicalKeyboardKey.arrowRight): () => jump(10),
+          const SingleActivator(LogicalKeyboardKey.arrowLeft): () => jump(-10),
+          const SingleActivator(LogicalKeyboardKey.keyF): () =>
+              fullscreen(!full),
+          if (full)
+            const SingleActivator(LogicalKeyboardKey.escape): () =>
+                fullscreen(false),
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: full ? Colors.black : null,
+          appBar: full
+              ? null
+              : AppBar(
+                  title: Text(
+                    widget.subject.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+          body: LayoutBuilder(builder: playerLayout),
+        ),
+      ),
+    ),
+  );
 }

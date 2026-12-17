@@ -1,6 +1,10 @@
 # Flutter 正式版迁移记录
 
-当前版本为 1.6.10（Android versionCode 43）。Android 沿用包名 `com.anime.standalone` 与原上传证书。Windows 程序为 `anime.exe`。
+当前版本为 1.6.11（Android versionCode 44）。Android 沿用包名 `com.anime.standalone` 与原上传证书。Windows 程序为 `anime.exe`。
+
+## 1.6.11 调整
+
+精简播放器手势、控制栏和提示层，统一快进、快退和进度定位。搜索与选集复用同一套解析和验证逻辑，网页解析统一返回媒体地址与播放请求头。
 
 ## 1.6.10 调整
 
@@ -70,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-flutter-windows.ps1 -Targ
 
 本机构建脚本在 NTFS 暂存，临时盘符避开 Unicode 路径和 F 盘符号链接限制，结束时恢复环境。签名值优先从 ANIME_* 构建环境读取；兼容使用现有签名配置，不新增硬编码签名密码或把证书放进 APK 资源。Linux CI 使用 `python scripts/build-flutter-android.py --no-pub`。
 
-本地构建将 `app-release.apk`、`anime-1.6.10-windows-x64.zip` 与完整 Windows 目录输出到 `release/1.6.10/`。Windows 包含 app-local Visual C++ 运行库。解压后运行 anime.exe，必须保留 DLL 与 data 文件夹。`npm start` / `npm run app` 启动正式原生程序。
+本地构建将 `app-release.apk`、`anime-1.6.11-windows-x64.zip` 与完整 Windows 目录输出到 `release/1.6.11/`。Windows 包含 app-local Visual C++ 运行库。解压后运行 anime.exe，必须保留 DLL 与 data 文件夹。`npm start` / `npm run app` 启动正式原生程序。
 
 ## 发布
 
