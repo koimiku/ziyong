@@ -42,10 +42,23 @@ async function choose(row) {
   const token = ++generation; selected = row; element('title').textContent = row.title;
   element('watch').hidden = false; element('cards').replaceChildren(); element('sources').replaceChildren(); element('episodes').replaceChildren();
   message('正在搜索片源…');
-  const hits = await api('sources', {q: row.title, partition: String(row.id).startsWith('tz:') ? 'tokusatsu' : 'anime'});
+  const hits = await api('sources', {
+    q: row.title, aliases: (row.aliases || []).join('\n'), includeOthers: '1',
+    partition: String(row.id).startsWith('tz:') ? 'tokusatsu' : 'anime',
+  });
   if (token !== generation) return;
-  message(hits.length ? '选择片源' : '没有找到结果，可换个名称搜索');
-  for (const hit of hits) element('sources').append(button(hit.rule + ' · ' + hit.name, () => chapters(hit)));
+  const matches = hits.filter(hit => hit.matched);
+  function show(all) {
+    const shown = all ? hits : matches;
+    message(shown.length ? '选择片源' : '没有找到匹配的剧集');
+    const list = element('sources');
+    list.replaceChildren();
+    if (matches.length !== hits.length) {
+      list.append(button(all ? '只看匹配' : '查看全部结果', () => show(!all)));
+    }
+    for (const hit of shown) list.append(button(hit.rule + ' · ' + hit.name, () => chapters(hit)));
+  }
+  show(false);
 }
 async function chapters(hit) {
   const token = ++generation; message('正在获取集数…');
@@ -68,7 +81,11 @@ async function play(episode, line, index) {
   hls?.destroy(); hls = null;
   playback = { subject: selected, progress: {sourceName: source.rule, sourceUrl: source.source, lineIndex: line, episodeIndex: index, episodeNumber: episode.name} };
   const resume = selected.progress;
-  const same = resume?.sourceName === source.rule && resume?.sourceUrl === source.source && resume?.lineIndex === line && resume?.episodeIndex === index && Number(resume.percent) < 98;
+  const label = resume?.episodeNumber;
+  const sameEpisode = typeof label === 'string' && label.trim()
+    ? episode.name === label && activeLines[line].episodes.filter(e => e.name === label).length === 1
+    : resume?.episodeIndex === index;
+  const same = sameEpisode && resume?.sourceName === source.rule && resume.sourceUrl === source.source && resume.lineIndex === line && Number(resume.percent) < 98;
   video.onloadedmetadata = () => { if (same && Number(resume.position) > 0) video.currentTime = Math.min(Number(resume.position), video.duration); };
   if (media.hls && Hls.isSupported()) {
     hls = new Hls(); hls.loadSource(media.url); hls.attachMedia(video);

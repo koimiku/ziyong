@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:html/parser.dart';
 import 'package:anime_flutter/rules/rule_engine.dart';
+import 'package:anime_flutter/rules/media_resolver.dart';
 import 'package:anime_flutter/rules/selectors.dart';
 import 'package:anime_flutter/rules/site_client.dart';
 import 'package:anime_flutter/data/tokusatsu.dart';
@@ -288,6 +289,113 @@ void main() {
     expect(calls, 0);
     expect((await engine.resolve(rule, '/play/1'))!.url, url);
     expect(calls, 1);
+  });
+  test('media tags resolve against the page and take priority over unrelated clips', () {
+    const page = 'https://video.example/watch/episode';
+    expect(
+      extractMedia(
+        '"https://cdn.example/intro.mp4" <video src="../hls/current.m3u8?sig=a%2Bb&amp;exp=42"></video>',
+        page: page,
+      ),
+      'https://video.example/hls/current.m3u8?sig=a%2Bb&exp=42',
+    );
+    expect(
+      extractMedia('<source src="//cdn.example/movie.m4v">', page: page),
+      'https://cdn.example/movie.m4v',
+    );
+    expect(extractMedia('<video src="/ads/promo.mp4">', page: page), isEmpty);
+    expect(
+      extractMedia(
+        'var player_aaaa={"url":"id","url_next":"https://cdn.example/next.mp4"};',
+        page: page,
+      ),
+      isEmpty,
+    );
+    expect(
+      extractMedia(
+        'var player_aaaa={"encrypt":1,"url":"https%3A%2F%2Fcdn.example%2Fshow.mp4"};',
+      ),
+      'https://cdn.example/show.mp4',
+    );
+    expect(extractMedia('"https://cdn.example/show.mp4.html"'), isEmpty);
+    expect(
+      extractMedia(
+        '"https://parser.example/?url=https://cdn.example/show.mp4"',
+      ),
+      isEmpty,
+    );
+    expect(
+      extractMedia(r'"https:\/\/cdn.example\/1.m3u8?k=v\u0026t=2"'),
+      'https://cdn.example/1.m3u8?k=v&t=2',
+    );
+  });
+  test('fully percent-encoded player URLs resolve without a browser', () {
+    const url = 'https://cdn.example/show.m3u8?key=abc%2F123';
+    final encoded = utf8
+        .encode(url)
+        .map((b) => '%${b.toRadixString(16)}')
+        .join();
+    expect(extractMedia('player_aaaa={"encrypt":1,"url":"$encoded"};'), url);
+  });
+  test(
+    'comment forms do not block embedded players or hide real challenges',
+    () async {
+      final rule = SourceRule(fixture());
+      const form = '<input class="ds-verify-img" placeholder="请输入验证码">';
+      for (final player in [
+        '<script>var player_aaaa={"url":"episode-id"};</script>',
+        '<div class="p_box"><iframe src="/player"></iframe></div>',
+      ]) {
+        final engine = RuleEngine((_) async => '$player$form');
+        expect(await engine.resolve(rule, '/show'), isNull);
+        expect(needsVerification(rule, '$player$form'), isTrue);
+        expect(
+          needsVerification(rule, '$player$form 人机验证', playback: true),
+          isTrue,
+        );
+      }
+      final blocked = RuleEngine((_) async => form);
+      await expectLater(
+        blocked.resolve(rule, '/show'),
+        throwsA(isA<SiteVerification>()),
+      );
+    },
+  );
+  test('a verification challenge stops automatic fallback', () async {
+    final rule = SourceRule(fixture());
+    var opened = false;
+    await expectLater(
+      MediaResolver().resolve(
+        direct: () =>
+            RuleEngine((_) async => 'cf-chl-platform').resolve(rule, '/show'),
+        browser: () async {
+          opened = true;
+          return null;
+        },
+      ),
+      throwsA(isA<SiteVerification>()),
+    );
+    expect(opened, isFalse);
+  });
+  test('reconnect refreshes only the same episode link and tolerates reordered chapters', () async {
+    final source = SourceHit(SourceRule(fixture()), '番剧', '/show');
+    const old = 'https://cdn.example/v.mp4?sig=expired';
+    const line = EpisodeLine('播放线路1', [Episode('第2集', old)]);
+    var html =
+        '<ul><li><a href="/1.mp4">第1集</a></li>'
+        '<li><a href="/2.mp4?sig=new">第2集</a></li></ul>';
+    final engine = RuleEngine((_) async => html);
+    expect(
+      await engine.refreshDirectUrl(source, line, 0),
+      'https://example.com/2.mp4?sig=new',
+    );
+    html = '<ul><li><a href="/1.mp4">第1集</a></li></ul>';
+    expect(await engine.refreshDirectUrl(source, line, 0), old);
+    html = 'cf-chl-platform';
+    await expectLater(
+      engine.refreshDirectUrl(source, line, 0),
+      throwsA(isA<SiteVerification>()),
+    );
   });
   test('challenge is explicit rather than an empty success', () async {
     final engine = RuleEngine(

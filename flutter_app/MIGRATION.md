@@ -1,6 +1,12 @@
 # Flutter 正式版迁移记录
 
-当前版本：1.6.9（Android versionCode 42）。Android 使用原包名 `com.anime.standalone` 与原上传证书；Windows 程序为 `anime.exe`。正式构建不再使用预览包名、预览标题或调试证书。
+当前版本为 1.6.10（Android versionCode 43）。Android 沿用包名 `com.anime.standalone` 与原上传证书。Windows 程序为 `anime.exe`。
+
+## 1.6.10 调整
+
+按番名、别名、季度和版本筛选片源，保留「查看全部结果」。手动选择的片源可优先搜索。切换线路和续播时按唯一集名核对进度。
+
+优先解析直连地址，需要时启动网页解析。播放中断后尝试从断点重连，首次加载停滞或分片请求持续失败时会提示重试或换线。暂停、切集和退到后台时取消恢复任务。
 
 ## 1.6.9 调整
 
@@ -64,17 +70,19 @@ powershell -ExecutionPolicy Bypass -File scripts/build-flutter-windows.ps1 -Targ
 
 本机构建脚本在 NTFS 暂存，临时盘符避开 Unicode 路径和 F 盘符号链接限制，结束时恢复环境。签名值优先从 ANIME_* 构建环境读取；兼容使用现有签名配置，不新增硬编码签名密码或把证书放进 APK 资源。Linux CI 使用 `python scripts/build-flutter-android.py --no-pub`。
 
-输出在 `release/1.6.9/`：`app-release.apk`、`anime-1.6.9-windows-x64.zip` 与完整 Windows 目录。Windows 包含 app-local Visual C++ 运行库；解压后运行 anime.exe，必须保留 DLL 与 data 文件夹。`npm start` / `npm run app` 启动此正式原生程序；旧服务保留为 legacy 脚本，不打入原生安装包。
+本地构建将 `app-release.apk`、`anime-1.6.10-windows-x64.zip` 与完整 Windows 目录输出到 `release/1.6.10/`。Windows 包含 app-local Visual C++ 运行库。解压后运行 anime.exe，必须保留 DLL 与 data 文件夹。`npm start` / `npm run app` 启动正式原生程序。
 
 ## 发布
 
 `.github/workflows/app-release.yml` 检查版本、运行测试并分别构建 Android / Windows。新 v* 标签只有在两端成功后才创建 GitHub Release，附带 APK、Windows ZIP 与 SHA-256 校验文件；遇到已有 Release 拒绝覆盖。
 
-按 AGENTS.md，提交推送时必须同步 package / lock 根版本、Android、Flutter pubspec、update.json 与新版本标签。不得复用标签。v1.6.9 发布流程构建 Android 和 Windows，并在两端成功后上传安装包至 GitHub Release。
+按 AGENTS.md，提交推送时必须同步 package / lock 根版本、Android、Flutter pubspec、update.json 与新版本标签。不得复用标签。
 
 ## 验证边界
 
 本地回归覆盖备份事务、同步冲突与请求头、云端进度、WebDAV、局域网访问校验与 HLS 代理、旧规则与原生媒体解析，以及 320 / 393 / 1280 宽度下的界面。可选 libmpv FFI 测试验证本地与 HTTP 媒体打开、定位、请求头和释放。
+
+1.6.10 本地通过 126 项 Flutter 测试和静态分析。Windows 上用内置规则、WebView2 和 mpv 测试了在线片源。可播放的样本通过了连续播放、定位和片尾检查。部分线路仍有 HTTP 403、网站验证或解析超时，不能仅凭解析出地址判定可以播放。
 
 1.6.9 本地通过 97 项 Flutter 测试，覆盖更新校验、取消下载、安装权限返回、切换片源、连接复用与长篇选集。
 

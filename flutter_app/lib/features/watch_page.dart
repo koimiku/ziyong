@@ -23,6 +23,7 @@ import 'episode_panel.dart';
 import '../app_controller.dart';
 import '../domain/library_backup.dart';
 import '../rules/rule_engine.dart';
+import '../rules/media_resolver.dart';
 import '../rules/site_browser.dart';
 import '../rules/verification_dialog.dart';
 import '../rules/site_client.dart';
@@ -50,9 +51,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   late final VideoController video;
   late final PlaybackRecovery recovery;
   bool wantsPlayback = true, softwareDecoder = false, playbackError = false;
-  String? currentMediaUri, playbackNotice;
+  ResolvedMedia? currentMedia;
+  String? playbackNotice;
   String lastPlayerMessage = "";
-  Map<String, String> currentMediaHeaders = {};
   final timeline = PlaybackTimeline();
   final saveClock = Stopwatch()..start();
   final progressWriter = PlaybackProgressWriter();
@@ -61,7 +62,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   int controlPanels = 0;
   bool touchingControls = false;
   SiteClient? client;
-  MediaProbe? probe;
+  MediaResolver? resolver;
+  bool canRetryInBrowser = false;
+  Duration startPosition = Duration.zero;
   int line = 0, episode = 0, generation = 0;
   bool loading = true,
       visible = true,
@@ -70,8 +73,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       rotating = false,
       active = true;
   Object? error;
-  SiteVerification? verification;
   Duration get position => timeline.position;
+  Duration get retryPosition {
+    if (position > Duration.zero) return position;
+    return currentMedia == null ? startPosition : recovery.checkpoint;
+  }
+
   Duration get duration => timeline.duration;
   Duration? dragPosition;
   bool playing = false, buffering = false;
@@ -89,12 +96,26 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     VolumeController.instance.showSystemUI = false;
     WidgetsBinding.instance.addObserver(this);
     MediaKit.ensureInitialized();
-    player = Player();
+    player = Player(
+      configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn),
+    );
     softwareDecoder =
         widget.controller.library.settings['anime-player-decoder'] ==
         'software';
     recovery = PlaybackRecovery(
       recover: () => reopenMedia(software: true, fromRecovery: true),
+      onInterrupted: (checkpoint) {
+        if (!mounted || !active || !wantsPlayback) return;
+        unawaited(
+          load(
+            line,
+            episode,
+            resume: checkpoint,
+            forceBrowser: currentMedia?.fromBrowser ?? false,
+            reconnecting: true,
+          ),
+        );
+      },
       wantsPlayback: () => wantsPlayback && active,
       onNotice: (message) {
         if (!mounted) return;
@@ -109,6 +130,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       },
       onFailure: (message) {
         if (!mounted) return;
+        if (retryInBrowser()) return;
         setState(() {
           error = message;
           playbackError = true;
@@ -127,6 +149,9 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     );
     subscriptions.add(
       player.stream.position.listen((value) {
+        if (value > startPosition + const Duration(seconds: 1)) {
+          canRetryInBrowser = false;
+        }
         recovery.progress(value);
         timeline.update(position: value);
         if (playing &&
@@ -170,17 +195,24 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       }),
     );
     subscriptions.add(
+      player.stream.log.listen((log) {
+        if (log.prefix == 'ffmpeg') recovery.networkLog(log.text);
+      }),
+    );
+    subscriptions.add(
       player.stream.error.listen((value) {
         lastPlayerMessage = value.replaceAll(RegExp(r'https?://\S+'), '[媒体地址]');
+        if (isDecodeError(value)) canRetryInBrowser = false;
         recovery.error(value);
       }),
     );
     subscriptions.add(
       player.stream.completed.listen((value) {
         if (value &&
-            !recovery.pending &&
+            !loading &&
             error == null &&
             active &&
+            recovery.completed(duration) &&
             episode + 1 < widget.lines[line].episodes.length) {
           unawaited(load(line, episode + 1));
         }
@@ -221,9 +253,23 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       await pausePlayback();
     } else {
       wantsPlayback = true;
-      recovery.begin(software: softwareDecoder);
+      recovery.begin(software: softwareDecoder, start: retryPosition);
       await player.play();
     }
+    showControls();
+  }
+
+  Future<void> openMedia(ResolvedMedia media, Duration start) async {
+    final token = generation;
+    currentMedia = media;
+    await player.open(
+      Media(media.url, httpHeaders: media.headers, start: start),
+      play: active && wantsPlayback,
+    );
+    if (!mounted || token != generation) return;
+    if (rate != 1) await player.setRate(rate);
+    if (!mounted || token != generation) return;
+    setState(() => loading = false);
     showControls();
   }
 
@@ -231,11 +277,10 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     required bool software,
     bool fromRecovery = false,
   }) async {
-    final uri = currentMediaUri;
-    if (uri == null || !mounted) return;
+    final media = currentMedia;
+    if (media == null || !mounted) return;
     final token = generation;
-    final resume = position;
-    final headers = Map<String, String>.from(currentMediaHeaders);
+    final resume = retryPosition;
     if (!fromRecovery) recovery.cancel();
     loadingLabel.value = '正在切换解码方式';
     setState(() {
@@ -247,16 +292,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     try {
       await configureDecoder(software);
       if (!mounted || token != generation) return;
-      if (!fromRecovery) recovery.begin(software: software);
-      await player.open(
-        Media(uri, httpHeaders: headers, start: resume),
-        play: active && wantsPlayback,
-      );
-      if (!mounted || token != generation) return;
-      await player.setRate(rate);
-      if (!mounted || token != generation) return;
-      setState(() => loading = false);
-      showControls();
+      if (!fromRecovery) recovery.begin(software: software, start: resume);
+      await openMedia(media, resume);
     } catch (_) {
       if (!mounted || token != generation) return;
       if (fromRecovery) rethrow;
@@ -270,10 +307,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
   Future<void> save() async {
     if (loading || duration.inSeconds <= 0) return;
+    final savedPosition = retryPosition;
     await progressWriter.save(
       line: line,
       episode: episode,
-      position: position,
+      position: savedPosition,
       duration: duration,
       persist: () => widget.controller.recordProgress(widget.subject, {
         'sourceName': widget.source.rule.name,
@@ -281,10 +319,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         'lineIndex': line,
         'episodeIndex': episode,
         'episodeNumber': current.name,
-        'position': position.inSeconds,
+        'position': savedPosition.inSeconds,
         'duration': duration.inSeconds,
-        'percent': (position.inMilliseconds / duration.inMilliseconds * 100)
-            .clamp(0, 100),
+        'percent':
+            (savedPosition.inMilliseconds / duration.inMilliseconds * 100)
+                .clamp(0, 100),
       }),
     );
   }
@@ -318,40 +357,69 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  bool retryInBrowser() {
+    if (!canRetryInBrowser || !active || !wantsPlayback) return false;
+    canRetryInBrowser = false;
+    unawaited(load(line, episode, resume: startPosition, forceBrowser: true));
+    return true;
+  }
+
+  Future<void> retry() async {
+    if (error case final SiteVerification challenge) {
+      if (!await showSiteVerification(context, challenge) || !mounted) return;
+    }
+    await load(line, episode, resume: retryPosition);
+  }
+
   Future<void> load(
     int newLine,
     int newEpisode, {
     Duration resume = Duration.zero,
     bool forceBrowser = false,
+    bool reconnecting = false,
   }) async {
+    final refreshLink =
+        reconnecting ||
+        (error != null && newLine == line && newEpisode == episode);
     recovery.cancel();
-    currentMediaUri = null;
+    canRetryInBrowser = false;
+    resolver?.cancel();
     final token = ++generation;
     await save();
     if (!mounted || token != generation) return;
-    probe?.cancel();
+    if (reconnecting && (!active || !wantsPlayback)) return;
+    currentMedia = null;
     client?.close();
     final transport = client = widget.connection?.fork() ?? SiteClient();
-    loadingLabel.value = '正在连接片源';
+    final rule = widget.source.rule;
+    final attempt = resolver = MediaResolver(
+      headStart: rule.data['useWebview'] == true
+          ? Duration.zero
+          : const Duration(milliseconds: 1500),
+    );
+    final detector = MediaProbe();
+    loadingLabel.value = reconnecting ? '播放中断，正在重新连接' : '正在连接片源';
     setState(() {
       line = newLine;
       episode = newEpisode;
+      startPosition = resume;
       loading = true;
       error = null;
-      verification = null;
       playbackError = false;
       playbackNotice = null;
       timeline.reset();
       saveClock.reset();
-      softwareDecoder =
-          widget.controller.library.settings['anime-player-decoder'] ==
-          'software';
+      if (!reconnecting) {
+        softwareDecoder =
+            widget.controller.library.settings['anime-player-decoder'] ==
+            'software';
+      }
       wantsPlayback = active;
       visible = true;
     });
     try {
       ResolvedMedia? resolved;
-      final page = current.url;
+      var page = absoluteUrl(rule.baseUrl, current.url);
       Future<void> preparePlayer() async {
         if (token > 1) await player.stop();
         if (mounted && token == generation) {
@@ -360,66 +428,93 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       }
 
       Future<void> resolveMedia() async {
-        resolved = await RuleEngine(transport.request)
-            .resolve(widget.source.rule, page);
+        final http = transport.fork();
+        try {
+          final engine = RuleEngine(http.request);
+          resolved = await attempt.resolve(
+            direct: () async {
+              if (forceBrowser) return null;
+              if (refreshLink && isMediaUrl(page)) {
+                page = await engine.refreshDirectUrl(
+                  widget.source,
+                  widget.lines[newLine],
+                  newEpisode,
+                );
+              }
+              return engine.resolve(rule, page);
+            },
+            browser: () async {
+              if (!mounted || token != generation || isMediaUrl(page)) {
+                return null;
+              }
+              loadingLabel.value = forceBrowser ? '正在重新获取播放地址' : '正在解析播放地址';
+              final cookie = await transport.cookies(Uri.parse(page));
+              if (!mounted || token != generation) return null;
+              final url = await detector.resolve(
+                rule,
+                page,
+                headers: {if (cookie.isNotEmpty) 'Cookie': cookie},
+              );
+              return url == null
+                  ? null
+                  : ResolvedMedia(
+                      url,
+                      detector.resolvedHeaders,
+                      fromBrowser: true,
+                    );
+            },
+          );
+        } finally {
+          http.close();
+          detector.cancel();
+        }
       }
 
-      await Future.wait([preparePlayer(), if (!forceBrowser) resolveMedia()]);
+      await Future.wait([preparePlayer(), resolveMedia()], eagerError: true);
       if (!mounted || token != generation) return;
-      var url = resolved?.url;
-      var capturedHeaders = <String, String>{};
-      if (url == null) {
-        loadingLabel.value = '正在解析播放地址';
-        final detector = probe = MediaProbe();
-        final cookie = await transport.cookies(Uri.parse(current.url));
-        if (!mounted || token != generation) return;
-        url = await detector.resolve(
-          widget.source.rule,
-          current.url,
-          headers: {if (cookie.isNotEmpty) 'Cookie': cookie},
-        );
-        capturedHeaders = detector.resolvedHeaders;
-      }
-      if (!mounted || token != generation) return;
-      if (url == null) throw const FormatException('未找到可播放的视频，请尝试其他线路或片源');
-      final headers = await transport.playbackHeaders(
-        widget.source.rule,
-        url,
-        current.url,
-      );
+      final media = resolved;
+      if (media == null) throw const FormatException('未找到可播放的视频，请尝试其他线路或片源');
+      final url = media.url;
+      final headers = await transport.playbackHeaders(rule, url, page);
       if (!mounted || token != generation) return;
       loadingLabel.value = '正在打开视频';
-      currentMediaUri = url;
-      currentMediaHeaders = {
-        ...?resolved?.headers,
-        ...headers,
-        ...capturedHeaders,
-      };
-      recovery.begin(software: softwareDecoder);
-      await player.open(
-        Media(url, httpHeaders: currentMediaHeaders, start: resume),
-        play: active,
+      final playbackHeaders = media.fromBrowser
+          ? {...headers, ...media.headers}
+          : {...media.headers, ...headers};
+      canRetryInBrowser =
+          !reconnecting &&
+          !forceBrowser &&
+          !media.fromBrowser &&
+          !isMediaUrl(page);
+      recovery.begin(
+        software: softwareDecoder,
+        start: resume,
+        reconnecting: reconnecting,
       );
-      if (mounted && token == generation) {
-        setState(() => loading = false);
-        showControls();
-      }
+      await openMedia(
+        ResolvedMedia(url, playbackHeaders, fromBrowser: media.fromBrowser),
+        resume,
+      );
     } catch (failure) {
-      if (mounted &&
-          token == generation &&
-          currentMediaUri != null &&
-          isDecodeError('$failure')) {
+      attempt.cancel();
+      if (!mounted || token != generation) return;
+      if (currentMedia != null && isDecodeError('$failure')) {
+        canRetryInBrowser = false;
         setState(() => loading = false);
         recovery.error('$failure');
         return;
       }
-      if (mounted && token == generation) {
-        setState(() {
-          loading = false;
-          error = failure;
-          verification = failure is SiteVerification ? failure : null;
-        });
-      }
+      if (retryInBrowser()) return;
+      recovery.cancel();
+      setState(() {
+        loading = false;
+        error = switch (failure) {
+          FormatException e => e.message,
+          TimeoutException e => e.message ?? '连接超时，请重试',
+          SiteVerification e => e,
+          _ => '无法加载视频，请重试或切换线路',
+        };
+      });
     }
   }
 
@@ -439,7 +534,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       recovery.cancel();
       unawaited(save());
       unawaited(player.pause());
-      probe?.cancel();
+      resolver?.cancel();
       if (loading) {
         generation++;
         client?.close();
@@ -573,11 +668,25 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   void selectEpisode(int selectedLine, int selectedEpisode) {
-    if (selectedLine == line && selectedEpisode == episode && error == null) {
-      showControls();
+    if (selectedLine == line && selectedEpisode == episode) {
+      if (error != null) {
+        unawaited(retry());
+      } else {
+        showControls();
+      }
       return;
     }
-    unawaited(load(selectedLine, selectedEpisode));
+    final sameEpisode =
+        selectedLine != line &&
+        widget.lines[selectedLine].uniqueEpisodeIndex(current.name) ==
+            selectedEpisode;
+    unawaited(
+      load(
+        selectedLine,
+        selectedEpisode,
+        resume: sameEpisode ? retryPosition : Duration.zero,
+      ),
+    );
   }
 
   Future<void> chooseEpisode() => withControlsHeld(chooseEpisodePanel);
@@ -862,7 +971,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     generation++;
     recovery.cancel();
     client?.close();
-    probe?.cancel();
+    resolver?.cancel();
     hideTimer?.cancel();
     for (final subscription in subscriptions) {
       unawaited(subscription.cancel());
@@ -1241,30 +1350,33 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                         textAlign: TextAlign.center,
                                       ),
                                       const SizedBox(height: 12),
-                                      FilledButton(
-                                        onPressed: () async {
-                                          if (verification
-                                              case final challenge?) {
-                                            final ok =
-                                                await showSiteVerification(
-                                                  context,
-                                                  challenge,
-                                                );
-                                            if (ok != true || !mounted) return;
-                                          }
-                                          unawaited(
-                                            load(
-                                              line,
-                                              episode,
-                                              resume: position,
+                                      Wrap(
+                                        alignment: WrapAlignment.center,
+                                        spacing: 8,
+                                        children: [
+                                          FilledButton(
+                                            onPressed: retry,
+                                            child: Text(
+                                              error is SiteVerification
+                                                  ? '完成网站验证'
+                                                  : '重试',
                                             ),
-                                          );
-                                        },
-                                        child: Text(
-                                          verification != null
-                                              ? '完成网站验证'
-                                              : '重试',
-                                        ),
+                                          ),
+                                          if (widget.lines.length > 1 ||
+                                              widget
+                                                      .lines[line]
+                                                      .episodes
+                                                      .length >
+                                                  1)
+                                            FilledButton.tonal(
+                                              onPressed: chooseEpisode,
+                                              child: Text(
+                                                widget.lines.length > 1
+                                                    ? '换线路'
+                                                    : '选集',
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ],
                                   ),
@@ -1280,7 +1392,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                                         widget.lines[line].episodes.length
                                     ? () => unawaited(load(line, episode + 1))
                                     : null,
-                                visible: visible,
+                                visible: visible && error == null,
                                 playing: playing,
                                 loading: loading,
                                 rate: rate,

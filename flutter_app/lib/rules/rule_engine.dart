@@ -74,12 +74,21 @@ class EpisodeLine {
   const EpisodeLine(this.name, this.episodes);
   final String name;
   final List<Episode> episodes;
+
+  // Sources may reorder episodes or repeat labels across specials.
+  int uniqueEpisodeIndex(String label) {
+    if (label.trim().isEmpty) return -1;
+    bool matches(Episode episode) => episode.name == label;
+    final index = episodes.indexWhere(matches);
+    return index == episodes.lastIndexWhere(matches) ? index : -1;
+  }
 }
 
 class ResolvedMedia {
-  const ResolvedMedia(this.url, this.headers);
+  const ResolvedMedia(this.url, this.headers, {this.fromBrowser = false});
   final String url;
   final Map<String, String> headers;
+  final bool fromBrowser;
 }
 
 String absoluteUrl(String base, String value) {
@@ -277,6 +286,34 @@ class RuleEngine {
     return lines;
   }
 
+  /// Refresh signed chapter links without trusting a possibly reordered list.
+  Future<String> refreshDirectUrl(
+    SourceHit source,
+    EpisodeLine line,
+    int index,
+  ) async {
+    final episode = line.episodes[index];
+    final original = absoluteUrl(source.rule.baseUrl, episode.url);
+    try {
+      final refreshed = await chapters(
+        source.rule,
+        source.source,
+      ).timeout(const Duration(seconds: 4));
+      final lines = refreshed.where((item) => item.name == line.name);
+      if (lines.length != 1) return original;
+      final fresh = lines.single;
+      final match = fresh.uniqueEpisodeIndex(episode.name);
+      if (match < 0) return original;
+      final url = fresh.episodes[match].url;
+      if (isMediaUrl(url)) return url;
+    } on SiteVerification {
+      rethrow;
+    } catch (_) {
+      // A temporary catalog failure need not prevent reconnecting to the CDN.
+    }
+    return original;
+  }
+
   Future<ResolvedMedia?> resolve(SourceRule rule, String page) async {
     final url = absoluteUrl(rule.baseUrl, page);
     if (isMediaUrl(url)) {
@@ -286,7 +323,7 @@ class RuleEngine {
       rule,
       PreparedRequest(url, headers: rule.headers(url)),
     );
-    final found = extractMedia(raw);
+    final found = extractMedia(raw, page: url);
     if (rule.name == 'xgcartoon') {
       final id = RegExp(r'pframe\.xgcartoon\.com/player\.htm\?vid=([a-f0-9-]+)')
           .firstMatch(raw)?[1];
@@ -303,7 +340,9 @@ class RuleEngine {
         rule.headers(url, playback: true),
       );
     }
-    if (needsVerification(rule, raw)) throw SiteVerification(rule, url);
+    if (needsVerification(rule, raw, playback: true)) {
+      throw SiteVerification(rule, url);
+    }
     return null;
   }
 }
@@ -597,59 +636,105 @@ List<JsonMap> apiChapters(
   return result;
 }
 
+final _mediaPath = RegExp(
+  r'\.(m3u8|mp4|mkv|webm|m4v|mpd)$',
+  caseSensitive: false,
+);
+
 bool isMediaUrl(String value) {
   final uri = Uri.tryParse(value);
   return uri != null &&
+      uri.host.isNotEmpty &&
       {'http', 'https'}.contains(uri.scheme) &&
-      RegExp(
-        r'\.(m3u8|mp4|mkv|webm|m4v|mpd)$',
-        caseSensitive: false,
-      ).hasMatch(uri.path);
+      _mediaPath.hasMatch(uri.path);
 }
 
-String extractMedia(String raw) {
-  final decoded = raw.replaceAll(r'\/', '/');
+bool isPlaybackCandidate(String url) =>
+    isMediaUrl(url) &&
+    !RegExp(
+      r'/(?:ads?|banner|logo|thumb)[/_.-]',
+      caseSensitive: false,
+    ).hasMatch(Uri.parse(url).path);
+
+String extractMedia(String raw, {String? page}) {
+  final base = page == null ? null : Uri.tryParse(page);
+  String candidate(String value) {
+    final link = value.trim().replaceAll('&amp;', '&');
+    if (link.isEmpty) return '';
+    final uri = Uri.tryParse(link);
+    if (uri == null) return '';
+    final url = uri.hasScheme ? link : base?.resolveUri(uri).toString() ?? '';
+    return isPlaybackCandidate(url) ? url : '';
+  }
+
   final player = RegExp(
     r'player_aaaa\s*=\s*(\{.*?\})\s*(?:;|</script>)',
     dotAll: true,
-  ).firstMatch(decoded);
+    caseSensitive: false,
+  ).firstMatch(raw);
   if (player != null) {
     try {
       final data = jsonDecode(player[1]!);
       var url = '${data['url'] ?? ''}';
       final mode = int.tryParse('${data['encrypt']}') ?? 0;
-      if (mode == 1 || mode == 2) {
+      // Some players percent-encode every byte, including the scheme.
+      if (mode == 1 &&
+          RegExp(
+            r'^(?:https?)?%[0-9a-f]{2}',
+            caseSensitive: false,
+          ).hasMatch(url)) {
+        url = Uri.decodeComponent(url);
+      } else if (mode == 1 || mode == 2) {
         url = utf8.decode(base64.decode(base64.normalize(url)));
       }
       if (mode == 2) url = Uri.decodeComponent(url);
-      if (isMediaUrl(url)) return url;
+      final resolved = candidate(url);
+      if (resolved.isNotEmpty) return resolved;
     } catch (_) {
       /* Continue scanning ordinary media tags. */
     }
   }
-  final matches = RegExp(
-    r'''https?://[^"'\s<>\\]+?\.(?:m3u8|mp4|mkv|webm|mpd)(?:\?[^"'\s<>\\]*)?''',
+  // A player can also contain url_next, which belongs to a different episode.
+  final decoded =
+      (player == null ? raw : raw.replaceRange(player.start, player.end, ' '))
+          .replaceAll(r'\/', '/')
+          .replaceAll(r'\u0026', '&');
+  final tags = RegExp(
+    r'''<(?:video|source)\b[^>]*?\s(?:data-)?src\s*=\s*["']([^"']+)["']''',
     caseSensitive: false,
-  ).allMatches(decoded).map((match) => match[0]!);
-  return matches
-          .where(
-            (url) =>
-                isMediaUrl(url) &&
-                !RegExp(
-                  r'/(?:ads?|banner|logo|thumb)[/_.-]',
-                  caseSensitive: false,
-                ).hasMatch(url),
-          )
-          .firstOrNull ??
-      '';
+  );
+  for (final tag in tags.allMatches(decoded)) {
+    final url = candidate(tag[1]!);
+    if (url.isNotEmpty) return url;
+  }
+  final matches = RegExp(
+    r'''(?:^|["'\s>])(https?://[^"'\s<>\\?#]+\.(?:m3u8|mp4|mkv|webm|m4v|mpd)(?:[?#][^"'\s<>\\]*)?)(?=["'\s<>\\]|$)''',
+    caseSensitive: false,
+  ).allMatches(decoded).map((match) => match[1]!);
+  for (final match in matches) {
+    final url = candidate(match);
+    if (url.isNotEmpty) return url;
+  }
+  return '';
 }
 
-bool needsVerification(SourceRule rule, String raw) {
+bool needsVerification(SourceRule rule, String raw, {bool playback = false}) {
   if (RegExp(
-    r'cf-chl-|challenge-platform|cf_chl_opt|<title>\s*Just a moment|mac_verify_img|ds-verify-img|verify_submit|verify-submit|请输入验证码|人机验证|安全检查中',
+    r'cf-chl-|challenge-platform|cf_chl_opt|<title>\s*Just a moment|人机验证|安全检查中',
     caseSensitive: false,
   ).hasMatch(raw)) {
     return true;
+  }
+  // AkiAnime and DM84 embed a comment captcha below a working player.
+  if (RegExp(
+    r'mac_verify_img|ds-verify-img|verify[_-]submit|请输入验证码',
+    caseSensitive: false,
+  ).hasMatch(raw)) {
+    final player = RegExp(
+      r'''player_aaaa\s*=\s*\{|class=["']p_box["']\s*>\s*<iframe\s+src=''',
+      caseSensitive: false,
+    );
+    if (!playback || !player.hasMatch(raw)) return true;
   }
   final config = rule.config('antiCrawlerConfig');
   if (config['enabled'] != true) return false;

@@ -37,21 +37,19 @@ bool matchesPlaybackSource(Map value, SourceRule rule) {
     return initial;
   }
   final line = numeric(value['lineIndex']).toInt();
-  final number =
-      int.tryParse(
-        RegExp(r'\d+').firstMatch(
-              '${value['episodeNumber'] ?? value['episodeLabel'] ?? value['episodeNid'] ?? 1}',
-            )?[0] ??
-            '',
-      ) ??
-      1;
-  final episode = legacy ? number - 1 : numeric(value['episodeIndex']).toInt();
-  if (line < 0 ||
-      line >= lines.length ||
-      episode < 0 ||
-      episode >= lines[line].episodes.length) {
-    return initial;
+  if (line < 0 || line >= lines.length) return initial;
+  final label = value['episodeNumber'];
+  int episode;
+  if (legacy) {
+    final number = label ?? value['episodeLabel'] ?? value['episodeNid'];
+    final digits = RegExp(r'\d+').firstMatch('$number')?[0];
+    episode = (int.tryParse(digits ?? '') ?? 1) - 1;
+  } else if (label is String && label.trim().isNotEmpty) {
+    episode = lines[line].uniqueEpisodeIndex(label);
+  } else {
+    episode = numeric(value['episodeIndex']).toInt();
   }
+  if (episode < 0 || episode >= lines[line].episodes.length) return initial;
   final seconds = numeric(value['position']);
   final duration = numeric(value['duration']);
   final completed =

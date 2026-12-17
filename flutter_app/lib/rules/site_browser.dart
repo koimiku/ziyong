@@ -19,16 +19,7 @@ class MediaProbe {
     if (_cancelled) return null;
     final result = _result = Completer<String?>();
     void found(String url, [Map<String, String>? headers]) {
-      final uri = Uri.tryParse(url);
-      if (uri != null &&
-          {'http', 'https'}.contains(uri.scheme) &&
-          isMediaUrl(url) &&
-          !RegExp(
-            r'/(?:ads?|banner|logo|thumb)[/_.-]',
-            caseSensitive: false,
-          ).hasMatch(uri.path) &&
-          !result.isCompleted &&
-          !_cancelled) {
+      if (!result.isCompleted && !_cancelled && isPlaybackCandidate(url)) {
         const names = {
           'referer': 'Referer',
           'user-agent': 'User-Agent',
@@ -73,15 +64,33 @@ class MediaProbe {
           },
         );
       },
+      onReceivedError: (_, request, error) {
+        if (request.isForMainFrame == true && !result.isCompleted) {
+          result.complete(null);
+        }
+      },
       onLoadStop: (controller, _) async {
+        if (result.isCompleted) return;
         await controller.evaluateJavascript(
           source: r'''
           (() => {
-            const report = u => { if (u) window.flutter_inappwebview.callHandler('animeMedia', String(u)); };
-            document.querySelectorAll('video,source').forEach(v => { report(v.currentSrc || v.src); });
+            const report = u => {
+              if (u && /\.(?:m3u8|mp4|mkv|webm|m4v|mpd)(?:[?#]|$)/i.test(u))
+                window.flutter_inappwebview.callHandler('animeMedia', String(u));
+            };
+            const play = v => {
+              report(v.currentSrc || v.src);
+              if (v.tagName === 'VIDEO' && v.paused) {
+                v.muted = true;
+                v.play().catch(() => {});
+              }
+            };
+            document.querySelectorAll('video,source').forEach(play);
             performance.getEntriesByType('resource').forEach(e => report(e.name));
-            document.querySelectorAll('video').forEach(v => { v.muted = true; v.play().catch(() => {}); });
             if (!window.__animeResourceObserver) {
+              document.addEventListener('loadstart', e => {
+                if (e.target.tagName === 'VIDEO') play(e.target);
+              }, true);
               window.__animeResourceObserver = new PerformanceObserver(list => list.getEntries().forEach(e => report(e.name)));
               window.__animeResourceObserver.observe({entryTypes: ['resource']});
             }

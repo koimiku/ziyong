@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../app_controller.dart';
 import '../domain/library_backup.dart';
+import '../domain/source_match.dart';
 import '../rules/rule_engine.dart';
 import '../rules/site_client.dart';
 import '../rules/site_browser.dart';
@@ -76,13 +77,21 @@ class PhoneServer {
             orElse: () => throw const FormatException('规则已移除'),
           ),
         );
-  JsonMap subjectRow(JsonMap row) => {
-    'id': row['id'],
-    'title': Subject(row).title,
-    'images': {'large': Subject(row).cover},
-    'collectionStatus': row['collectionStatus'],
-    'progress': row['progress'],
-  };
+  JsonMap subjectRow(JsonMap row) {
+    final subject = Subject(row);
+    return {
+      'id': row['id'],
+      'title': subject.title,
+      'aliases': sourceAliases(subject)
+          .where((s) => s.length <= 100)
+          .take(8)
+          .toList(),
+      'images': {'large': subject.cover},
+      'collectionStatus': row['collectionStatus'],
+      'progress': row['progress'],
+    };
+  }
+
   Future<void> handle(HttpRequest request) async {
     final response = request.response;
     response.headers.set('Cache-Control', 'no-store');
@@ -152,36 +161,38 @@ class PhoneServer {
           'history': controller.library.history.map(subjectRow).toList(),
         };
       } else if (path == '/api/sources' && request.method == 'GET') {
-        final rules = request.uri.queryParameters['partition'] == 'tokusatsu'
+        final params = request.uri.queryParameters;
+        final query = (params['q'] ?? '').trim();
+        final keyword = query.substring(0, min(200, query.length));
+        final matcher = SourceTitleMatcher(
+          keyword,
+          aliases: (params['aliases'] ?? '').split('\n').take(8),
+        );
+        final rules = params['partition'] == 'tokusatsu'
             ? [SourceRule(tokusatsuRule)]
             : controller.library.rules
                   .where((rule) => rule['disabled'] != true)
                   .map(SourceRule.new)
                   .toList();
+        final engine = RuleEngine(transport.request);
+        final includeOthers = params['includeOthers'] == '1';
         final results = <JsonMap>[];
         var cursor = 0;
         Future<void> worker() async {
           while (cursor < rules.length && running) {
             final source = rules[cursor++];
             try {
-              final hits = await RuleEngine(transport.request).search(
-                source,
-                (request.uri.queryParameters['q'] ?? '').substring(
-                  0,
-                  min(200, (request.uri.queryParameters['q'] ?? '').length),
-                ),
-              );
-              results.addAll(
-                hits
-                    .take(40)
-                    .map(
-                      (hit) => {
-                        'rule': source.name,
-                        'name': hit.name,
-                        'source': hit.source,
-                      },
-                    ),
-              );
+              final hits = await engine.search(source, keyword);
+              final ranked = matcher.select(hits, limit: 40);
+              for (final (index, hit)
+                  in ranked.visible(includeOthers).indexed) {
+                results.add({
+                  'rule': source.name,
+                  'name': hit.name,
+                  'source': hit.source,
+                  'matched': index < ranked.matches.length,
+                });
+              }
             } catch (_) {}
           }
         }

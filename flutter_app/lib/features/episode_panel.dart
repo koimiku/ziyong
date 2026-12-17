@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../rules/rule_engine.dart';
+import 'picker_tabs.dart';
 
 class EpisodePanel extends StatefulWidget {
   const EpisodePanel({
@@ -47,20 +48,25 @@ class _EpisodePanelState extends State<EpisodePanel> {
     final episodes = widget.lines[selectedLine].episodes;
     final columns = (constraints.maxWidth / 84).floor().clamp(2, 8);
     final playing = selectedLine == widget.line ? widget.episode : -1;
-    final signature = (selectedLine, playing, columns);
+    final target = playing >= 0
+        ? playing
+        : widget.lines[selectedLine].uniqueEpisodeIndex(
+            widget.lines[widget.line].episodes[widget.episode].name,
+          );
+    final signature = (selectedLine, target, columns);
     if (lastGrid != signature) {
       lastGrid = signature;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || !scroll.hasClients || lastGrid != signature) return;
         final position = scroll.position;
-        final row = (playing ~/ columns) * 58.0;
+        final row = (target ~/ columns) * 58.0;
         final visible = position.viewportDimension;
-        if (playing >= 0 &&
+        if (target >= 0 &&
             row >= position.pixels &&
             row + 48 <= position.pixels + visible) {
           return;
         }
-        final offset = playing < 0 ? 0.0 : row - (visible - 48) / 2;
+        final offset = target < 0 ? 0.0 : row - (visible - 48) / 2;
         scroll.jumpTo(offset.clamp(0.0, position.maxScrollExtent));
       });
     }
@@ -76,6 +82,7 @@ class _EpisodePanelState extends State<EpisodePanel> {
       itemCount: episodes.length,
       itemBuilder: (context, index) {
         final active = index == playing;
+        final matching = !active && index == target;
         final label = episodes[index].name;
         return Semantics(
           selected: active,
@@ -86,8 +93,14 @@ class _EpisodePanelState extends State<EpisodePanel> {
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 backgroundColor: active
                     ? colors.primary
-                    : colors.surfaceContainerHigh,
-                foregroundColor: active ? colors.onPrimary : colors.onSurface,
+                    : matching
+                    ? colors.primaryContainer
+                    : colors.surfaceContainer,
+                foregroundColor: active
+                    ? colors.onPrimary
+                    : matching
+                    ? colors.onPrimaryContainer
+                    : colors.onSurface,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(13),
                 ),
@@ -159,7 +172,7 @@ class _EpisodePanelState extends State<EpisodePanel> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            '${widget.source} · ${widget.lines[widget.line].name}',
+                            widget.source!,
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: colors.onSurfaceVariant,
                             ),
@@ -177,8 +190,7 @@ class _EpisodePanelState extends State<EpisodePanel> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                Divider(height: 1, color: colors.outlineVariant),
+                const SizedBox(height: 8),
               ],
               Row(
                 children: [
@@ -215,23 +227,15 @@ class _EpisodePanelState extends State<EpisodePanel> {
                 ],
               ),
               if (widget.lines.length > 1) ...[
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (var i = 0; i < widget.lines.length; i++)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: ChoiceChip(
-                            showCheckmark: false,
-                            shape: const StadiumBorder(),
-                            label: Text(widget.lines[i].name),
-                            selected: i == selectedLine,
-                            onSelected: (_) => setState(() => selectedLine = i),
-                          ),
-                        ),
-                    ],
-                  ),
+                PickerTabs(
+                  labels: [
+                    for (final line in widget.lines)
+                      line.name.replaceFirst(RegExp(r'^播放线路(?=\d)'), '线路 '),
+                  ],
+                  selected: selectedLine,
+                  playing: widget.line,
+                  tooltip: '全部线路',
+                  onSelect: (i) => setState(() => selectedLine = i),
                 ),
                 SizedBox(height: compact ? 4 : 12),
               ],

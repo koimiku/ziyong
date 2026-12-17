@@ -82,6 +82,31 @@ void main() {
       Duration.zero,
     );
   });
+  test('resume follows a unique episode label when a special is inserted', () {
+    final progress = {...saved, 'episodeNumber': '2'};
+    const reordered = EpisodeLine('线路1', [
+      Episode('特别篇', '/sp'),
+      Episode('1', '/1'),
+      Episode('2', '/2'),
+    ]);
+    expect(resumePlayback(progress, source, [reordered]), (
+      line: 0,
+      episode: 2,
+      position: const Duration(seconds: 120),
+    ));
+    for (final label in ['3', '2']) {
+      const duplicate = EpisodeLine('线路1', [
+        Episode('2', '/a'),
+        Episode('2', '/b'),
+      ]);
+      final result = resumePlayback(
+        {...saved, 'episodeNumber': label},
+        source,
+        [duplicate],
+      );
+      expect(result.position, Duration.zero);
+    }
+  });
   test('legacy source IDs resume their one-based episode and cloud progress opens the next episode', () {
     final legacy = {
       'sourceId': 'kazumi:test',

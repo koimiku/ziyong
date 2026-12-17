@@ -273,6 +273,58 @@ void main() {
       expect(release.url, releasesUrl);
     },
   );
+  test('LAN source search filters other titles and can return labeled alternatives', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    upstream.listen((request) async {
+      request.response.headers.contentType = ContentType.html;
+      request.response.write(
+        '<li><a href="/1">星海 第一季</a></li>'
+        '<li><a href="/2">星の海 S2</a></li>'
+        '<li><a href="/3">其他番剧</a></li>',
+      );
+      await request.response.close();
+    });
+    controller.library = LibraryBackup(
+      rules: [
+        {
+          'name': 'demo',
+          'baseUrl': 'http://127.0.0.1:${upstream.port}',
+          'searchURL': '/search?q=@keyword',
+          'searchList': '//li',
+          'searchName': '//a',
+          'searchResult': '//a',
+          'chapterRoads': '//ul',
+          'chapterResult': '//li/a',
+        },
+      ],
+    );
+    final phone = PhoneServer(controller);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    phone.server = server;
+    phone.key = 'example';
+    server.listen(phone.handle);
+    try {
+      final row = phone.subjectRow({'name_cn': '星海 第二季', 'name': '星の海 第2期'});
+      Future<List> search({bool all = false}) async {
+        final url = Uri.http('127.0.0.1:${server.port}', '/api/sources', {
+          'q': row['title'],
+          'aliases': row['aliases'].join('\n'),
+          'key': phone.key,
+          if (all) 'includeOthers': '1',
+        });
+        final response = await http.get(url);
+        expect(response.statusCode, 200);
+        return jsonDecode(utf8.decode(response.bodyBytes)) as List;
+      }
+
+      expect((await search()).single['name'], '星の海 S2');
+      final all = await search(all: true);
+      expect(all.map((entry) => entry['matched']), [true, false, false]);
+    } finally {
+      await phone.dispose();
+      await upstream.close(force: true);
+    }
+  });
   test('LAN rejects missing access keys and foreign origins; HLS preserves local token URLs', () async {
     final phone = PhoneServer(controller);
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

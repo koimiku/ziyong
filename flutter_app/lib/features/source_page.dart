@@ -6,10 +6,12 @@ import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import '../domain/library_backup.dart';
+import '../domain/source_match.dart';
 import '../rules/rule_engine.dart';
 import '../rules/verification_dialog.dart';
 import '../rules/site_client.dart';
 import 'watch_page.dart';
+import 'picker_tabs.dart';
 import 'service_pages.dart';
 import '../data/tokusatsu.dart';
 import 'rule_repository.dart';
@@ -33,40 +35,26 @@ class SourcePage extends StatefulWidget {
 
 class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
   bool currentRoute = true;
-  Completer<void>? resumeSearch;
-  void Function(SourceRule)? retrySearch;
-
-  // Finish in-flight requests, but don't compete with video for new connections.
-  void updateVisibility(AppLifecycleState? state) {
-    if (opening != null ||
-        !currentRoute ||
-        state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      resumeSearch ??= Completer<void>();
-    } else {
-      resumeSearch?.complete();
-      resumeSearch = null;
-    }
-  }
+  void Function([SourceRule? retry])? schedule;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     currentRoute = ModalRoute.isCurrentOf(context) ?? true;
-    updateVisibility(WidgetsBinding.instance.lifecycleState);
+    schedule?.call();
   }
 
   @override
-  void didChangeAppLifecycleState(AppLifecycleState state) =>
-      updateVisibility(state);
+  void didChangeAppLifecycleState(AppLifecycleState state) => schedule?.call();
 
   late final query = TextEditingController(text: widget.subject.title);
   SiteClient? client, chapterClient;
-  final hits = <String, List<SourceHit>>{};
+  final hits = <String, SourceMatches>{};
+  bool showAll = false;
   final errors = <String, Object>{};
-  int generation = 0, pending = 0, openingGeneration = 0;
+  int generation = 0, pending = 0;
   String selected = '';
+  bool singleSourceSearch = false;
   SourceHit? opening;
   List<JsonMap>? cachedInput;
   List<SourceRule> cachedRules = [];
@@ -91,45 +79,52 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    updateVisibility(WidgetsBinding.instance.lifecycleState);
     if (rules.any((rule) => rule.name == widget.initialRule)) {
       selected = widget.initialRule;
     }
     if (widget.subject.id.startsWith('tz:')) {
       client = widget.createClient();
-      hits['Tokuzilla'] = [
+      hits[rules.single.name] = SourceMatches([
         SourceHit(
-          SourceRule(tokusatsuRule),
+          rules.single,
           widget.subject.title,
           '${widget.subject.data['sourceUrl'] ?? 'https://tokuzilla.net/watch/${widget.subject.id.substring(3)}.html'}',
         ),
-      ];
+      ]);
     } else {
-      unawaited(search());
+      search();
     }
+  }
+
+  void cancelOpening() {
+    chapterClient?.close();
+    chapterClient = null;
+    opening = null;
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     generation++;
-    openingGeneration++;
-    resumeSearch?.complete();
-    chapterClient?.close();
+    cancelOpening();
     client?.close();
     query.dispose();
     super.dispose();
   }
 
-  Future<void> search() async {
+  bool inScope(String name) => selected.isEmpty || selected == name;
+
+  void search() {
     final keyword = query.text.trim();
     if (keyword.isEmpty) return;
-    openingGeneration++;
-    opening = null;
-    chapterClient?.close();
-    chapterClient = null;
+    final matcher = SourceTitleMatcher(
+      keyword,
+      aliases: keyword == widget.subject.title.trim()
+          ? sourceAliases(widget.subject)
+          : const [],
+    );
+    cancelOpening();
     client?.close();
-    updateVisibility(WidgetsBinding.instance.lifecycleState);
     final transport = client = widget.createClient();
     final engine = RuleEngine(transport.request);
     final current = ++generation;
@@ -137,79 +132,98 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         .where((row) => '${row['id']}' == widget.subject.id)
         .firstOrNull?['progress'];
     final previous = progress is Map ? progress['sourceName'] : null;
-    final active = rules.where(
-      (rule) => selected.isEmpty || rule.name == selected,
-    );
+    singleSourceSearch = selected.isNotEmpty;
+    final active = rules.where((rule) => inScope(rule.name));
     // Start the last working source first, followed by lightweight JSON lookups.
-    final sources = [
-      ...active.where((r) => r.name == previous),
-      ...active.where(
-        (r) => r.name != previous && r.text('searchMode') == 'api',
-      ),
-      ...active.where(
-        (r) => r.name != previous && r.text('searchMode') != 'api',
-      ),
-    ];
+    final queue = <String, SourceRule>{
+      for (final rule in active)
+        if (rule.name == previous) rule.name: rule,
+      for (final rule in active)
+        if (rule.text('searchMode') == 'api') rule.name: rule,
+      for (final rule in active) rule.name: rule,
+    };
     setState(() {
+      showAll = false;
       hits.clear();
       errors.clear();
-      pending = sources.length;
+      pending = queue.length;
     });
-    var cursor = 0;
-    Future<void> worker() async {
-      while (cursor < sources.length && mounted && current == generation) {
-        if (resumeSearch case final paused?) {
-          await paused.future;
-          continue;
-        }
-        final rule = sources[cursor++];
-        try {
-          final result = await engine.search(rule, keyword);
-          if (mounted && current == generation) {
-            setState(() => hits[rule.name] = result.take(60).toList());
-          }
-        } catch (error) {
-          if (mounted && current == generation) {
-            setState(() => errors[rule.name] = error);
-          }
-        } finally {
-          if (mounted && current == generation) setState(() => pending--);
-        }
+    var running = 0;
+    Future<void> fetch(SourceRule rule) async {
+      running++;
+      Object result;
+      try {
+        result = matcher.select(await engine.search(rule, keyword));
+      } catch (error) {
+        result = error;
       }
+      if (!mounted || current != generation) return;
+      running--;
+      setState(() {
+        if (result is SourceMatches) {
+          hits[rule.name] = result;
+        } else {
+          errors[rule.name] = result;
+        }
+        pending--;
+      });
+      schedule!();
     }
 
-    // Keep the other sources' results after a user completes verification.
-    retrySearch = (rule) {
-      if (!mounted || current != generation || !errors.containsKey(rule.name)) {
+    schedule = ([retry]) {
+      if (!mounted || current != generation) return;
+      if (retry != null && errors.remove(retry.name) != null) {
+        queue[retry.name] = retry;
+        setState(() => pending++);
+      }
+      // Leave connections free for playback while fetching episodes or watching.
+      if (opening != null ||
+          !currentRoute ||
+          const {
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.detached,
+          }.contains(WidgetsBinding.instance.lifecycleState)) {
         return;
       }
-      setState(() {
-        errors.remove(rule.name);
-        sources.add(rule);
-        pending++;
-      });
-      if (pending <= 3) unawaited(worker());
+      // Reserve one extra request for an explicit tab selection.
+      while (queue.isNotEmpty && running < 4) {
+        if (running == 3 && !queue.containsKey(selected)) break;
+        final rule = queue.remove(selected) ?? queue.remove(queue.keys.first)!;
+        unawaited(fetch(rule));
+      }
     };
-    await Future.wait(
-      List.generate(sources.length.clamp(0, 3), (_) => worker()),
-    );
+    schedule!();
   }
 
   Future<bool> verify(SiteVerification challenge) =>
       showSiteVerification(context, challenge);
 
+  void filter(String name) {
+    if (name == selected) return;
+    cancelOpening();
+    setState(() {
+      selected = name;
+      showAll = false;
+    });
+    if (singleSourceSearch) {
+      search();
+    } else {
+      schedule?.call();
+    }
+  }
+
   Future<void> open(SourceHit hit) async {
-    final current = ++openingGeneration;
-    chapterClient?.close();
+    final transport = client;
+    if (transport == null) return;
+    cancelOpening();
+    final chapters = chapterClient = transport.fork();
+    bool isCurrent() => identical(chapterClient, chapters);
     setState(() => opening = hit);
-    updateVisibility(WidgetsBinding.instance.lifecycleState);
     try {
-      final transport = client;
-      if (transport == null) return;
-      final chapters = chapterClient = transport.fork();
       final lines = await RuleEngine(chapters.request)
           .chapters(hit.rule, hit.source);
-      if (!mounted || current != openingGeneration) return;
+      if (!mounted || !isCurrent()) return;
       await Navigator.push<void>(
         context,
         MaterialPageRoute(
@@ -223,84 +237,217 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         ),
       );
     } on SiteVerification catch (challenge) {
-      if (mounted &&
-          current == openingGeneration &&
-          await verify(challenge) &&
-          mounted &&
-          current == openingGeneration) {
+      if (isCurrent() && await verify(challenge) && isCurrent()) {
         await open(hit);
       }
     } catch (error) {
-      if (mounted && current == openingGeneration) {
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$error')));
       }
     } finally {
-      if (mounted && current == openingGeneration) {
-        chapterClient?.close();
-        chapterClient = null;
-        setState(() => opening = null);
-        updateVisibility(WidgetsBinding.instance.lifecycleState);
+      if (isCurrent()) {
+        setState(cancelOpening);
+        schedule?.call();
       }
     }
   }
 
-  Widget results() {
-    final rows = <Object>[
-      // Append successful groups in arrival order, keeping existing taps stable.
-      for (final group in hits.values)
-        if (group.isNotEmpty) ...[group.first.rule, ...group],
-      for (final rule in rules)
-        if ((selected.isEmpty || selected == rule.name) &&
-            (hits[rule.name]?.isEmpty ?? true))
-          rule,
-    ];
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 24),
-      itemCount: rows.length,
-      itemBuilder: (context, index) {
-        final row = rows[index];
-        if (row case final SourceRule rule) {
-          return ListTile(
-            title: Text(
-              rule.label,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+  Future<void> manageRules() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RuleLibraryPage(controller: widget.controller),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => selected = '');
+    if (query.text.trim().isEmpty) query.text = widget.subject.title;
+    search();
+  }
+
+  Widget resultRow(List<Object> rows, int index) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final row = rows[index];
+    if (row case final SourceRule rule) {
+      final failure = errors[rule.name]!;
+      final challenge = failure is SiteVerification;
+      return ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+        leading: Icon(
+          challenge ? Icons.verified_user_outlined : Icons.cloud_off_outlined,
+          size: 21,
+          color: colors.onSurfaceVariant,
+        ),
+        title: Text(rule.label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(challenge ? '需要网站验证' : '暂时无法连接'),
+        trailing: TextButton(
+          onPressed: () async {
+            final retry = schedule;
+            if (challenge && !await verify(failure)) return;
+            retry?.call(rule);
+          },
+          child: Text(challenge ? '验证' : '重试'),
+        ),
+      );
+    }
+    if (row case final List<SourceHit> group) {
+      final rule = group.first.rule;
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(6, 16, 6, 8),
+        child: Row(
+          children: [
+            Flexible(
+              child: Text(
+                rule.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: colors.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
-            subtitle: Text(
-              errors.containsKey(rule.name)
-                  ? '${errors[rule.name]}'
-                  : hits.containsKey(rule.name)
-                  ? '${hits[rule.name]!.length} 个结果'
-                  : '正在搜索…',
+            const SizedBox(width: 8),
+            Text(
+              '${group.length}',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: colors.onSurfaceVariant,
+              ),
             ),
-            trailing: errors[rule.name] is SiteVerification
-                ? TextButton(
-                    onPressed: () async {
-                      final retry = retrySearch;
-                      final done = await verify(
-                        errors[rule.name] as SiteVerification,
-                      );
-                      if (done && mounted) retry?.call(rule);
-                    },
-                    child: const Text('验证'),
-                  )
-                : null,
-          );
-        }
-        final hit = row as SourceHit;
-        return ListTile(
-          contentPadding: const EdgeInsets.only(left: 32, right: 20),
-          title: Text(hit.name),
-          trailing: identical(opening, hit)
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
+          ],
+        ),
+      );
+    }
+    final hit = row as SourceHit;
+    final busy = identical(opening, hit);
+    final first = rows[index - 1] is! SourceHit;
+    final last = index == rows.length - 1 || rows[index + 1] is! SourceHit;
+    const curve = Radius.circular(18);
+    return Padding(
+      padding: EdgeInsets.only(bottom: last ? 4 : 2),
+      child: Material(
+        color: busy ? colors.primaryContainer : colors.surfaceContainerLow,
+        borderRadius: BorderRadius.vertical(
+          top: first ? curve : const Radius.circular(4),
+          bottom: last ? curve : const Radius.circular(4),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 2,
+          ),
+          title: Text(
+            hit.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          trailing: busy
+              ? const SizedBox.square(
+                  dimension: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.chevron_right_rounded),
-          onTap: identical(opening, hit) ? null : () => open(hit),
-        );
-      },
+              : Icon(Icons.play_circle_outline_rounded, color: colors.primary),
+          onTap: busy ? null : () => open(hit),
+        ),
+      ),
+    );
+  }
+
+  Widget results() {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final rows = <Object>[];
+    var hasOthers = false;
+    var sourceCount = 0, hitCount = 0;
+    for (final entry in hits.entries) {
+      if (!inScope(entry.key)) continue;
+      final result = entry.value;
+      hasOthers |= result.others.isNotEmpty;
+      final group = result.visible(showAll);
+      if (group.isEmpty) continue;
+      rows
+        ..add(group)
+        ..addAll(group);
+      sourceCount++;
+      hitCount += group.length;
+    }
+    rows.addAll(
+      rules.where(
+        (rule) => inScope(rule.name) && errors.containsKey(rule.name),
+      ),
+    );
+    final searching = selected.isEmpty
+        ? pending > 0
+        : !hits.containsKey(selected) && !errors.containsKey(selected);
+    final summary = hitCount > 0
+        ? '$sourceCount 个片源 · $hitCount 个结果'
+        : searching
+        ? '正在查找片源…'
+        : '没有找到匹配的剧集';
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: [
+              const SizedBox(height: 44),
+              Expanded(
+                child: Text(
+                  summary,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              if (hasOthers)
+                TextButton(
+                  onPressed: () => setState(() => showAll = !showAll),
+                  child: Text(showAll ? '只看匹配' : '查看全部结果'),
+                )
+              else if (searching && selected.isEmpty)
+                Text(
+                  '${rules.length - pending} / ${rules.length}',
+                  style: theme.textTheme.labelMedium,
+                ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 2,
+          child: searching
+              ? LinearProgressIndicator(
+                  value: selected.isEmpty
+                      ? (rules.length - pending) / rules.length
+                      : null,
+                  backgroundColor: colors.surfaceContainer,
+                )
+              : null,
+        ),
+        Expanded(
+          child: rows.isEmpty
+              ? searching
+                    ? const SizedBox.shrink()
+                    : Center(
+                        child: TextButton.icon(
+                          onPressed: search,
+                          icon: const Icon(Icons.refresh_rounded),
+                          label: const Text('重新搜索'),
+                        ),
+                      )
+              : ListView.builder(
+                  key: ValueKey((generation, selected)),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  itemCount: rows.length,
+                  itemBuilder: (_, index) => resultRow(rows, index),
+                ),
+        ),
+      ],
     );
   }
 
@@ -312,82 +459,62 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         IconButton(
           tooltip: '管理片源',
           icon: const Icon(Icons.tune_rounded),
-          onPressed: () async {
-            await Navigator.push<void>(
-              context,
-              MaterialPageRoute(
-                builder: (_) => RuleLibraryPage(controller: widget.controller),
-              ),
-            );
-            if (mounted) {
-              selected = '';
-              unawaited(search());
-            }
-          },
+          onPressed: manageRules,
         ),
       ],
     ),
-    body: Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-          child: TextField(
-            controller: query,
-            onSubmitted: (_) => search(),
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: '用其他名称查找片源',
-              suffixIcon: IconButton(
-                tooltip: '搜索',
-                onPressed: search,
-                icon: const Icon(Icons.search_rounded),
-              ),
-            ),
-          ),
-        ),
-        if (rules.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            child: DropdownButtonFormField<String>(
-              initialValue: selected,
-              decoration: const InputDecoration(labelText: '搜索范围'),
-              items: [
-                const DropdownMenuItem(value: '', child: Text('所有片源')),
-                ...rules.map(
-                  (rule) => DropdownMenuItem(
-                    value: rule.name,
-                    child: Text(rule.label),
-                  ),
-                ),
-              ],
-              onChanged: (value) {
-                selected = value ?? '';
-                unawaited(search());
-              },
-            ),
-          ),
-        const SizedBox(height: 12),
-        if (pending > 0) const LinearProgressIndicator(),
-        Expanded(
+    body: SafeArea(
+      top: false,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 760),
           child: rules.isEmpty
               ? Center(
                   child: FilledButton.tonal(
-                    onPressed: () async {
-                      await Navigator.push<void>(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              RuleLibraryPage(controller: widget.controller),
-                        ),
-                      );
-                      if (mounted) unawaited(search());
-                    },
+                    onPressed: manageRules,
                     child: const Text('导入片源规则'),
                   ),
                 )
-              : results(),
+              : Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+                      child: TextField(
+                        controller: query,
+                        onSubmitted: (_) => search(),
+                        textInputAction: TextInputAction.search,
+                        decoration: InputDecoration(
+                          hintText: '用其他名称查找片源',
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 12,
+                          ),
+                          suffixIcon: IconButton(
+                            tooltip: '搜索',
+                            onPressed: search,
+                            icon: const Icon(Icons.search_rounded),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (rules.length > 1)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        child: PickerTabs(
+                          labels: ['全部', for (final rule in rules) rule.label],
+                          selected:
+                              rules.indexWhere((r) => r.name == selected) + 1,
+                          tooltip: '全部片源',
+                          onSelect: (i) =>
+                              filter(i == 0 ? '' : rules[i - 1].name),
+                        ),
+                      ),
+                    Expanded(child: results()),
+                  ],
+                ),
         ),
-      ],
+      ),
     ),
   );
 }

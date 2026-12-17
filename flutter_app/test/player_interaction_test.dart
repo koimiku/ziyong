@@ -102,6 +102,47 @@ void main() {
     expect(find.text('特别篇'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'narrow line picker resumes on a late tab and locates the matching episode',
+    (tester) async {
+      final lines = List.generate(
+        10,
+        (line) => EpisodeLine(
+          '播放线路${line + 1}',
+          List.generate(100, (i) => Episode('第${i + 1}集', '$line/$i')),
+        ),
+      );
+      (int, int)? chosen;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 310,
+              child: EpisodePanel(
+                lines: lines,
+                line: 9,
+                episode: 70,
+                onSelect: (l, e) => chosen = (l, e),
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('线路 10').hitTestable(), findsOneWidget);
+      await tester.tap(find.byTooltip('全部线路'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(CheckedPopupMenuItem<int>, '线路 9'));
+      await tester.pumpAndSettle();
+      expect(chosen, isNull);
+      await tester.tap(find.text('第71集'));
+      expect(chosen, (8, 70));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('episode panel builds lazily and selects the displayed line', (
     tester,
   ) async {
