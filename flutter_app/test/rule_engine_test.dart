@@ -152,6 +152,19 @@ void main() {
     );
     expect(lines.last.episodes.single.name, '第2集');
   });
+  test('direct HLS input accepts only HTTP playlist paths', () {
+    expect(mediaExtension('https://cdn.example/v.M3U8?k=1#t'), 'm3u8');
+    expect(mediaExtension('https://cdn.example/v.m3u8.mp4'), 'mp4');
+    expect(mediaExtension('https://cdn.example/v.mpd'), 'mpd');
+    for (final url in [
+      'https://cdn.example/?next=/v.m3u8',
+      'file:///tmp/v.m3u8',
+      'av://hls:https://cdn.example/v.m3u8',
+      '/v.m3u8',
+    ]) {
+      expect(mediaExtension(url), isNull, reason: url);
+    }
+  });
   test(
     'parser pages containing a media query are not mistaken for media files',
     () {

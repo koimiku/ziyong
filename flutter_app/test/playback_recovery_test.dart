@@ -10,7 +10,9 @@ void main() {
   late List<String?> notices;
   late List<Duration> interruptions;
   late bool wants;
+  late bool hasMediaInfo;
   setUp(() {
+    hasMediaInfo = false;
     attempts = 0;
     failures = [];
     notices = [];
@@ -24,6 +26,7 @@ void main() {
       onNotice: notices.add,
       onInterrupted: interruptions.add,
       wantsPlayback: () => wants,
+      hasMediaInfo: () => hasMediaInfo,
     );
     recovery.begin();
   });
@@ -78,6 +81,25 @@ void main() {
       expect(interruptions, isEmpty);
     },
   );
+  testWidgets('media metadata grants one bounded startup grace period', (
+    tester,
+  ) async {
+    recovery.begin();
+    await tester.pump(recovery.stallTimeout - const Duration(seconds: 1));
+    hasMediaInfo = true;
+    await tester.pump(const Duration(seconds: 1));
+    expect(failures, isEmpty);
+    await tester.pump(recovery.grace);
+    expect(failures, hasLength(1));
+
+    recovery.begin();
+    await tester.pump(recovery.stallTimeout);
+    recovery.progress(const Duration(milliseconds: 300));
+    await tester.pump(recovery.grace);
+    expect(failures, hasLength(1));
+    await tester.pump(recovery.stallTimeout - recovery.grace);
+    expect(interruptions, [const Duration(milliseconds: 300)]);
+  });
   testWidgets('first progress resets the startup timeout', (tester) async {
     recovery.begin();
     await tester.pump(const Duration(seconds: 11));

@@ -1,8 +1,8 @@
 {
-  "version": "1.6.12",
-  "name": "v1.6.12",
-  "notes": "减少从头播放时对开头分片的重复请求，自动解码沿用设备默认配置。播放中断时先重连，再切换到同一片源的同一集继续播放。记住已确认的片源，改进集数匹配，并在片尾提前解析下一集。",
-  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.12",
-  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.12/app-release.apk",
-  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.12/anime-1.6.12-windows-x64.zip"
+  "version": "1.6.13",
+  "name": "v1.6.13",
+  "notes": "减少 Android 首次播放 HLS 视频时重复读取播放清单的等待。已读到片长或画面尺寸时，给播放器留出首帧加载时间，减少慢线路误报失败。修正缓冲期间的起播计时。",
+  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.13",
+  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.13/app-release.apk",
+  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.13/anime-1.6.13-windows-x64.zip"
 }

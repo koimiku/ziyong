@@ -639,13 +639,17 @@ final _mediaPath = RegExp(
   caseSensitive: false,
 );
 
-bool isMediaUrl(String value) {
+String? mediaExtension(String value) {
   final uri = Uri.tryParse(value);
-  return uri != null &&
-      uri.host.isNotEmpty &&
-      {'http', 'https'}.contains(uri.scheme) &&
-      _mediaPath.hasMatch(uri.path);
+  if (uri == null ||
+      uri.host.isEmpty ||
+      !{'http', 'https'}.contains(uri.scheme)) {
+    return null;
+  }
+  return _mediaPath.firstMatch(uri.path)?[1]?.toLowerCase();
 }
+
+bool isMediaUrl(String value) => mediaExtension(value) != null;
 
 bool isPlaybackCandidate(String url) =>
     isMediaUrl(url) &&

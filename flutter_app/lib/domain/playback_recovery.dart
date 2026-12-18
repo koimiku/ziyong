@@ -13,6 +13,7 @@ class PlaybackRecovery {
     required this.wantsPlayback,
     this.onInterrupted,
     this.onReconnectFailed,
+    this.hasMediaInfo,
     this.grace = const Duration(seconds: 3),
     this.recoveryGrace = const Duration(seconds: 10),
     this.stallTimeout = const Duration(seconds: 12),
@@ -23,6 +24,7 @@ class PlaybackRecovery {
   final void Function(String) onFailure;
   final void Function(String?) onNotice;
   final bool Function() wantsPlayback;
+  final bool Function()? hasMediaInfo;
   final Duration grace, recoveryGrace, stallTimeout;
   Timer? _timer, _stall;
   int _epoch = 0, _advances = 0, _baseline = 0;
@@ -59,12 +61,17 @@ class PlaybackRecovery {
   }
 
   // mpv may silently stall before the first frame or on a missing segment.
-  void _watchProgress() {
+  void _watchProgress({bool extraTime = false}) {
     if (onInterrupted == null) return;
     _stall?.cancel();
-    _stall = Timer(stallTimeout, () {
+    _stall = Timer(extraTime ? grace : stallTimeout, () {
       _stall = null;
       if (!_enabled || _failed || pending || !wantsPlayback()) return;
+      // The player may know the duration before the video surface is ready.
+      if (!extraTime && _advances == 0 && hasMediaInfo?.call() == true) {
+        _watchProgress(extraTime: true);
+        return;
+      }
       _interrupt();
     });
   }

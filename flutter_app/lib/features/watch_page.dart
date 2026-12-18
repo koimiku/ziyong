@@ -96,6 +96,8 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   EpisodeLine get currentLine => widget.lines[line];
   Episode get current => currentLine.episodes[episode];
   bool get hasNext => episode + 1 < currentLine.episodes.length;
+  bool get shouldPlay => active && wantsPlayback;
+  bool isCurrent(int token) => mounted && token == generation;
   PlaybackStats get stats => widget.controller.playbackStats;
 
   @override
@@ -108,9 +110,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       configuration: const PlayerConfiguration(logLevel: MPVLogLevel.warn),
     );
     recovery = PlaybackRecovery(
+      hasMediaInfo: () =>
+          player.state.duration > Duration.zero ||
+          (player.state.width ?? 0) > 0,
       recover: () => reopenMedia(software: true, fromRecovery: true),
       onInterrupted: (checkpoint) {
-        if (!mounted || !active || !wantsPlayback) return;
+        if (!mounted || !shouldPlay) return;
         triedLines.clear();
         unawaited(
           load(
@@ -123,7 +128,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         );
       },
       onReconnectFailed: switchLine,
-      wantsPlayback: () => wantsPlayback && active,
+      wantsPlayback: () => shouldPlay,
       onNotice: (message) {
         if (!mounted) return;
         setState(() {
@@ -160,6 +165,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
         if (!playing || !active || loading || currentMedia == null) return;
         final started =
             startup.isRunning &&
+            !buffering &&
             value > startPosition + const Duration(milliseconds: 200);
         if (started) {
           startup.stop();
@@ -286,19 +292,44 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
   Future<void> openMedia(ResolvedMedia media, Duration start) async {
     final token = generation;
+    final initial = token == 1 && currentMedia == null;
     currentMedia = media;
-    await player.open(
-      Media(
-        media.url,
-        httpHeaders: media.headers,
-        // An explicit zero makes mpv seek and request the opening HLS segments again.
-        start: start > Duration.zero ? start : null,
-      ),
-      play: active && wantsPlayback,
+    final item = Media(
+      media.url,
+      httpHeaders: media.headers,
+      // An explicit zero makes mpv request the opening HLS segments again.
+      start: start > Duration.zero ? start : null,
     );
-    if (!mounted || token != generation) return;
+    final native = player.platform;
+    final directHls =
+        initial &&
+        Platform.isAndroid &&
+        shouldPlay &&
+        native is NativePlayer &&
+        mediaExtension(item.uri) == 'm3u8';
+    if (directHls) {
+      await player.add(item);
+      if (!isCurrent(token)) return;
+    }
+    if (directHls && shouldPlay) {
+      // Rewrite only this first load. Keep the original URI for headers and resume.
+      String? pending = item.uri;
+      native.onLoadHooks.add(() async {
+        final url = pending;
+        pending = null;
+        if (url != null &&
+            isCurrent(token) &&
+            await native.getProperty('path') == url) {
+          await native.setProperty('stream-open-filename', 'av://hls:$url');
+        }
+      });
+      await player.jump(0);
+    } else {
+      await player.open(item, play: shouldPlay);
+    }
+    if (!isCurrent(token)) return;
     if (rate != 1) await player.setRate(rate);
-    if (!mounted || token != generation) return;
+    if (!isCurrent(token)) return;
     setState(() => loading = false);
     showControls();
   }
@@ -321,11 +352,11 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     });
     try {
       await configureDecoder(software);
-      if (!mounted || token != generation) return;
+      if (!isCurrent(token)) return;
       if (!fromRecovery) recovery.begin(software: software, start: resume);
       await openMedia(media, resume);
     } catch (_) {
-      if (!mounted || token != generation) return;
+      if (!isCurrent(token)) return;
       if (fromRecovery) rethrow;
       setState(() {
         loading = false;
@@ -397,8 +428,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
 
   bool switchLine(Duration checkpoint) {
     if (!mounted ||
-        !active ||
-        !wantsPlayback ||
+        !shouldPlay ||
         checkpoint <= Duration.zero ||
         triedLines.length >= 2) {
       return false;
@@ -420,7 +450,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
   }
 
   bool retryLookup() {
-    if (lookupRetry == null || !active || !wantsPlayback) return false;
+    if (lookupRetry == null || !shouldPlay) return false;
     final browser = lookupRetry == _LookupRetry.browser;
     unawaited(
       load(line, episode, resume: startPosition, forceBrowser: browser),
@@ -442,7 +472,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
     bool forceBrowser = false,
     bool reconnecting = false,
   }) async {
-    if (!mounted || (reconnecting && (!active || !wantsPlayback))) return;
+    if (!mounted || (reconnecting && !shouldPlay)) return;
     final refreshLink =
         (reconnecting || error != null) &&
         newLine == line &&
@@ -494,7 +524,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       var page = absoluteUrl(rule.baseUrl, current.url);
       Future<void> preparePlayer() async {
         if (token > 1) await player.stop();
-        if (mounted && token == generation) {
+        if (isCurrent(token)) {
           await configureDecoder(softwareDecoder);
         }
       }
@@ -518,12 +548,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
               return engine.resolve(rule, page);
             },
             browser: () async {
-              if (!mounted || token != generation || isMediaUrl(page)) {
+              if (!isCurrent(token) || isMediaUrl(page)) {
                 return null;
               }
               loadingLabel.value = forceBrowser ? '正在重新获取播放地址' : '正在解析播放地址';
               final cookie = await transport.cookies(Uri.parse(page));
-              if (!mounted || token != generation) return null;
+              if (!isCurrent(token)) return null;
               return detector.resolve(
                 rule,
                 page,
@@ -538,12 +568,12 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       }
 
       await Future.wait([preparePlayer(), resolveMedia()], eagerError: true);
-      if (!mounted || token != generation) return;
+      if (!isCurrent(token)) return;
       final media = resolved;
       if (media == null) throw const FormatException('未找到可播放的视频，请尝试其他线路或片源');
       final url = media.url;
       final headers = await transport.playbackHeaders(rule, url, page);
-      if (!mounted || token != generation) return;
+      if (!isCurrent(token)) return;
       loadingLabel.value = '正在打开视频';
       final playbackHeaders = media.fromBrowser
           ? {...headers, ...media.headers}
@@ -567,7 +597,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
       );
     } catch (failure) {
       attempt.cancel();
-      if (!mounted || token != generation) return;
+      if (!isCurrent(token)) return;
       if (currentMedia != null && isDecodeError('$failure')) {
         lookupRetry = null;
         setState(() => loading = false);
