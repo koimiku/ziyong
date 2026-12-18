@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show mergeSort;
 import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import '../domain/library_backup.dart';
+import '../domain/playback_policy.dart';
 import '../domain/source_match.dart';
 import '../rules/rule_engine.dart';
 import '../rules/verification_dialog.dart';
@@ -23,11 +25,13 @@ class SourcePage extends StatefulWidget {
     required this.subject,
     required this.controller,
     this.initialRule = '',
+    this.useHistory = true,
     this.createClient = SiteClient.new,
   });
   final Subject subject;
   final AppController controller;
   final String initialRule;
+  final bool useHistory;
   final SiteClient Function() createClient;
   @override
   State<SourcePage> createState() => _SourcePageState();
@@ -56,6 +60,8 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
   String selected = '';
   bool singleSourceSearch = false;
   SourceHit? opening;
+  SourceHit? remembered;
+  List<SourceRule> ranked = [];
   List<JsonMap>? cachedInput;
   List<SourceRule> cachedRules = [];
   List<SourceRule> get rules {
@@ -84,6 +90,7 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
     }
     if (widget.subject.id.startsWith('tz:')) {
       client = widget.createClient();
+      ranked = rules;
       hits[rules.single.name] = SourceMatches([
         SourceHit(
           rules.single,
@@ -92,7 +99,7 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
         ),
       ]);
     } else {
-      search();
+      search(useHistory: widget.useHistory);
     }
   }
 
@@ -114,7 +121,7 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
 
   bool inScope(String name) => selected.isEmpty || selected == name;
 
-  void search() {
+  void search({bool useHistory = false}) {
     final keyword = query.text.trim();
     if (keyword.isEmpty) return;
     final matcher = SourceTitleMatcher(
@@ -128,23 +135,27 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
     final transport = client = widget.createClient();
     final engine = RuleEngine(transport.request);
     final current = ++generation;
-    final progress = widget.controller.library.history
-        .where((row) => '${row['id']}' == widget.subject.id)
-        .firstOrNull?['progress'];
-    final previous = progress is Map ? progress['sourceName'] : null;
+    final progress = widget.controller.progressFor(widget.subject);
+    final previous = progress?['sourceName'];
     singleSourceSearch = selected.isNotEmpty;
-    final active = rules.where((rule) => inScope(rule.name));
-    // Start the last working source first, followed by lightweight JSON lookups.
-    final queue = <String, SourceRule>{
-      for (final rule in active)
-        if (rule.name == previous) rule.name: rule,
-      for (final rule in active)
-        if (rule.text('searchMode') == 'api') rule.name: rule,
-      for (final rule in active) rule.name: rule,
-    };
+    ranked = rules.where((rule) => inScope(rule.name)).toList();
+    int priority(SourceRule rule) => widget.controller.playbackStats.priority(
+      rule,
+      previous: rule.name == previous,
+    );
+    mergeSort(ranked, compare: (a, b) => priority(a).compareTo(priority(b)));
+    final queue = {for (final rule in ranked) rule.name: rule};
+    final last = queue[previous];
+    remembered = useHistory && last != null
+        ? rememberedSource(progress, last)
+        : null;
     setState(() {
       showAll = false;
       hits.clear();
+      if (remembered case final hit?) {
+        queue.remove(hit.rule.name);
+        hits[hit.rule.name] = SourceMatches([hit]);
+      }
       errors.clear();
       pending = queue.length;
     });
@@ -242,6 +253,12 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
       }
     } catch (error) {
       if (mounted && isCurrent()) {
+        if (identical(hit, remembered)) {
+          remembered = null;
+          hits.remove(hit.rule.name);
+          errors[hit.rule.name] = error;
+          schedule?.call(hit.rule);
+        }
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$error')));
       }
@@ -311,7 +328,7 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 8),
             Text(
-              '${group.length}',
+              identical(group.first, remembered) ? '上次播放' : '${group.length}',
               style: theme.textTheme.labelMedium?.copyWith(
                 color: colors.onSurfaceVariant,
               ),
@@ -365,9 +382,9 @@ class _SourcePageState extends State<SourcePage> with WidgetsBindingObserver {
     final rows = <Object>[];
     var hasOthers = false;
     var sourceCount = 0, hitCount = 0;
-    for (final entry in hits.entries) {
-      if (!inScope(entry.key)) continue;
-      final result = entry.value;
+    for (final rule in ranked) {
+      final result = hits[rule.name];
+      if (result == null || !inScope(rule.name)) continue;
       hasOthers |= result.others.isNotEmpty;
       final group = result.visible(showAll);
       if (group.isEmpty) continue;

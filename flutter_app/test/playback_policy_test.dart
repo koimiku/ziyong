@@ -63,6 +63,71 @@ void main() {
     'duration': 1200,
     'percent': 10,
   };
+  test('numeric episode aliases resume uniquely without matching specials', () {
+    for (final label in ['01', '第 1 话', '第01集', 'EP01', '第1話']) {
+      expect(lines.first.uniqueEpisodeIndex(label), 0);
+    }
+    for (final label in ['SP01', 'OVA1', '第1集 上', '第1.5话', '第1季', '']) {
+      expect(lines.first.uniqueEpisodeIndex(label), -1);
+    }
+    const ambiguous = EpisodeLine('重复', [
+      Episode('01', 'a'),
+      Episode('第1集', 'b'),
+    ]);
+    expect(ambiguous.uniqueEpisodeIndex('1'), -1);
+    expect(
+      resumePlayback(
+        {...saved, 'episodeNumber': '第02话'},
+        source,
+        lines,
+      ).episode,
+      1,
+    );
+  });
+  test('remembered source requires a confirmed title and unchanged site', () {
+    final confirmed = {
+      ...saved,
+      'sourceTitle': '番剧 第一季',
+      'sourceBase': source.rule.baseUrl,
+    };
+    final hit = rememberedSource(confirmed, source.rule)!;
+    expect(hit.name, '番剧 第一季');
+    expect(hit.source, '/show/1');
+    expect(rememberedSource(saved, source.rule), isNull);
+    expect(
+      rememberedSource({...confirmed, 'sourceName': 'other'}, source.rule),
+      isNull,
+    );
+    final outdated = {...confirmed, 'sourceBase': 'https://old.example'};
+    expect(rememberedSource(outdated, source.rule), isNull);
+    expect(resumePlayback(outdated, source, lines).position, Duration.zero);
+  });
+  test(
+    'fallback skips duplicate labels, identical URLs and attempted lines',
+    () {
+      const options = [
+        ...lines,
+        EpisodeLine('重复', [Episode('01', 'a'), Episode('第1集', 'b')]),
+        EpisodeLine('相同', [Episode('01', '/1')]),
+        EpisodeLine('慢', [Episode('第1集', '/slow')]),
+        EpisodeLine('快', [Episode('SP01', '/sp'), Episode('第01话', '/fast')]),
+      ];
+      final stats = PlaybackStats();
+      final rule = source.rule;
+      stats.record(rule, '慢', startupMs: 4510);
+      stats.record(rule, '快', startupMs: 510);
+      expect(stats.bestLine(rule, options, 0, 0, {}), (line: 4, episode: 1));
+      expect(stats.bestLine(rule, options, 0, 0, {0, 4}), (
+        line: 3,
+        episode: 0,
+      ));
+      stats.record(rule, '快');
+      expect(stats.bestLine(rule, options, 0, 0, {0}), (line: 3, episode: 0));
+      expect(stats.bestLine(rule, options, 0, 0, {0, 3, 4}), isNull);
+      expect(stats.bestLine(rule, options, 1, 0, {1}), isNull);
+      expect(stats.bestLine(rule, options, 0, 1, {0}), isNull);
+    },
+  );
   test('resume requires an exact source and valid episode', () {
     expect(resumePlayback(saved, source, lines), (
       line: 0,
@@ -121,6 +186,14 @@ void main() {
       episode: 1,
       position: const Duration(seconds: 85),
     ));
+    expect(
+      resumePlayback(
+        {...legacy, 'episodeNumber': 'SP02'},
+        source,
+        lines,
+      ).position,
+      Duration.zero,
+    );
     expect(
       resumePlayback(
         {'fromBangumi': true, 'episodeNumber': 1},

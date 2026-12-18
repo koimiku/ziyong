@@ -12,12 +12,14 @@ class PlaybackRecovery {
     required this.onNotice,
     required this.wantsPlayback,
     this.onInterrupted,
+    this.onReconnectFailed,
     this.grace = const Duration(seconds: 3),
     this.recoveryGrace = const Duration(seconds: 10),
     this.stallTimeout = const Duration(seconds: 12),
   });
   final Future<void> Function() recover;
   final void Function(Duration position)? onInterrupted;
+  final bool Function(Duration position)? onReconnectFailed;
   final void Function(String) onFailure;
   final void Function(String?) onNotice;
   final bool Function() wantsPlayback;
@@ -69,6 +71,7 @@ class PlaybackRecovery {
 
   void _interrupt([String? status]) {
     final reconnect = onInterrupted;
+    if (_retried && onReconnectFailed?.call(_checkpoint) == true) return;
     if (reconnect == null || _checkpoint <= Duration.zero || _retried) {
       _fail(
         status != null

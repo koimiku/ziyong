@@ -1,6 +1,51 @@
 import 'dart:async';
 
 import 'rule_engine.dart';
+import 'site_client.dart';
+
+/// Resolve one episode page without opening a browser or requesting video data.
+class NextEpisode {
+  SiteClient? _request;
+  Episode? _episode;
+  ResolvedMedia? _media;
+  final _age = Stopwatch();
+  bool get scheduled => _episode != null;
+
+  Future<void> prepare(
+    SiteClient client,
+    SourceRule rule,
+    Episode episode,
+  ) async {
+    if (scheduled || isMediaUrl(episode.url)) return;
+    _episode = episode;
+    final http = _request = client.fork();
+    try {
+      final media = await RuleEngine(http.request).resolve(rule, episode.url);
+      if (!identical(http, _request)) return;
+      _media = media;
+      _age
+        ..reset()
+        ..start();
+    } catch (_) {
+      // Playback will perform the normal lookup, including any verification.
+    } finally {
+      http.close();
+      if (identical(http, _request)) _request = null;
+    }
+  }
+
+  ResolvedMedia? take([Episode? episode]) {
+    final fresh =
+        identical(episode, _episode) &&
+        _age.elapsed < const Duration(minutes: 1);
+    final result = fresh ? _media : null;
+    _request?.close();
+    _request = null;
+    _episode = null;
+    _media = null;
+    return result;
+  }
+}
 
 /// Give cheap HTML extraction a head start. Only a playable result wins.
 class MediaResolver {

@@ -73,6 +73,12 @@ async function chapters(hit) {
   });
   message('请选择集数');
 }
+function episodeKey(label) {
+  const text = String(label).trim();
+  const match = text.match(/^(?:第\s*|EP\s*)?(\d{1,4})\s*(?:集|话|話|回)?$/i);
+  return match ? String(Number(match[1])) : text;
+}
+
 async function play(episode, line, index) {
   await saveProgress().catch(() => {}); video.pause(); playback = null;
   const token = ++generation; message('正在解析 ' + episode.name + '…');
@@ -81,9 +87,9 @@ async function play(episode, line, index) {
   hls?.destroy(); hls = null;
   playback = { subject: selected, progress: {sourceName: source.rule, sourceUrl: source.source, lineIndex: line, episodeIndex: index, episodeNumber: episode.name} };
   const resume = selected.progress;
-  const label = resume?.episodeNumber;
-  const sameEpisode = typeof label === 'string' && label.trim()
-    ? episode.name === label && activeLines[line].episodes.filter(e => e.name === label).length === 1
+  const label = typeof resume?.episodeNumber === 'string' ? episodeKey(resume.episodeNumber) : '';
+  const sameEpisode = label
+    ? episodeKey(episode.name) === label && activeLines[line].episodes.filter(e => episodeKey(e.name) === label).length === 1
     : resume?.episodeIndex === index;
   const same = sameEpisode && resume?.sourceName === source.rule && resume.sourceUrl === source.source && resume.lineIndex === line && Number(resume.percent) < 98;
   video.onloadedmetadata = () => { if (same && Number(resume.position) > 0) video.currentTime = Math.min(Number(resume.position), video.duration); };

@@ -29,6 +29,42 @@ void main() {
   });
   tearDown(() => recovery.cancel());
   testWidgets(
+    'an exhausted reconnect hands the checkpoint to another line once',
+    (tester) async {
+      recovery.cancel();
+      final switches = <Duration>[];
+      recovery = PlaybackRecovery(
+        recover: () async {},
+        onFailure: failures.add,
+        onNotice: notices.add,
+        wantsPlayback: () => wants,
+        onInterrupted: interruptions.add,
+        onReconnectFailed: (position) {
+          switches.add(position);
+          if (switches.length > 1) return false;
+          recovery.begin(start: position, reconnecting: true);
+          return true;
+        },
+      );
+      const checkpoint = Duration(seconds: 72);
+      recovery.begin();
+      recovery.progress(checkpoint);
+      await tester.pump(recovery.stallTimeout);
+      expect(interruptions, [checkpoint]);
+      expect(switches, isEmpty);
+      recovery.begin(start: checkpoint, reconnecting: true);
+      recovery.networkLog('HTTP error 403');
+      await tester.pump(recovery.grace);
+      expect(switches, [checkpoint]);
+      expect(failures, isEmpty);
+      await tester.pump(recovery.stallTimeout);
+      expect(failures, hasLength(1));
+      await tester.pump(const Duration(minutes: 1));
+      expect(switches, [checkpoint, checkpoint]);
+      expect(interruptions, [checkpoint]);
+    },
+  );
+  testWidgets(
     'a silent first open times out and an empty EOF never skips ahead',
     (tester) async {
       recovery.begin();

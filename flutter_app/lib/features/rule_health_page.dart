@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../app_controller.dart';
 import '../data/rule_tools.dart';
+import '../rules/rule_engine.dart';
 
 class RuleHealthPage extends StatefulWidget {
   const RuleHealthPage({super.key, required this.controller});
@@ -53,7 +54,7 @@ class _RuleHealthPageState extends State<RuleHealthPage> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Text('检测搜索接口的可用性，不代表每一集都能播放。仅检测已启用片源，不在后台持续运行。'),
+                  const Text('仅检测已启用片源的搜索接口。起播耗时来自最近 30 分钟的实际播放。'),
                   const SizedBox(height: 12),
                   FilledButton.icon(
                     onPressed: monitor.running
@@ -86,6 +87,14 @@ class _RuleHealthPageState extends State<RuleHealthPage> {
                   final rule = rules[i],
                       result = monitor.results['${rules[i]['name']}'];
                   final checking = monitor.pending.contains('${rule['name']}');
+                  final playback = widget.controller.playbackStats.recent(
+                    SourceRule(rule),
+                  );
+                  final search = checking
+                      ? '等待 / 检测中…'
+                      : result == null
+                      ? '尚未检测'
+                      : '${result.label}${result.ok ? ' · ${result.milliseconds} ms' : ''}';
                   return ListTile(
                     title: Text('${rule['displayName'] ?? rule['name']}'),
                     leading: Icon(
@@ -101,11 +110,9 @@ class _RuleHealthPageState extends State<RuleHealthPage> {
                     subtitle: Text(
                       rule['disabled'] == true
                           ? '已停用 · 不参与检测'
-                          : checking
-                          ? '等待 / 检测中…'
-                          : result == null
-                          ? '尚未检测'
-                          : '${result.label}${result.ok ? ' · ${result.milliseconds} ms' : ''}',
+                          : playback == null
+                          ? search
+                          : '$search · ${playback.ms == null ? '上次播放失败' : '起播 ${playback.ms} ms'}',
                     ),
                   );
                 },

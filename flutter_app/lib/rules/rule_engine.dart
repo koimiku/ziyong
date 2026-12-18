@@ -70,6 +70,18 @@ class Episode {
   final String name, url;
 }
 
+// Only plain episode numbers are interchangeable. Keep SP, OVA and parts distinct.
+final _episodeNumber = RegExp(
+  r'^(?:第\s*|EP\s*)?(\d{1,4})\s*(?:集|话|話|回)?$',
+  caseSensitive: false,
+);
+
+String episodeKey(String label) {
+  final text = label.trim();
+  final number = _episodeNumber.firstMatch(text)?[1];
+  return number == null ? text : int.parse(number).toString();
+}
+
 class EpisodeLine {
   const EpisodeLine(this.name, this.episodes);
   final String name;
@@ -77,8 +89,9 @@ class EpisodeLine {
 
   // Sources may reorder episodes or repeat labels across specials.
   int uniqueEpisodeIndex(String label) {
-    if (label.trim().isEmpty) return -1;
-    bool matches(Episode episode) => episode.name == label;
+    final key = episodeKey(label);
+    if (key.isEmpty) return -1;
+    bool matches(Episode episode) => episodeKey(episode.name) == key;
     final index = episodes.indexWhere(matches);
     return index == episodes.lastIndexWhere(matches) ? index : -1;
   }
@@ -281,6 +294,7 @@ class RuleEngine {
   ) async {
     final episode = line.episodes[index];
     final original = absoluteUrl(source.rule.baseUrl, episode.url);
+    if (line.uniqueEpisodeIndex(episode.name) != index) return original;
     try {
       final refreshed = await chapters(
         source.rule,

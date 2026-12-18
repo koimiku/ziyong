@@ -65,6 +65,93 @@ void main() {
     controller.dispose();
     await store.close();
   });
+  testWidgets('remembered match skips lookup and manual search refreshes it', (
+    tester,
+  ) async {
+    final client = _SearchClient();
+    controller.library = LibraryBackup(
+      history: const [
+        {
+          'id': 42,
+          'progress': {
+            'sourceName': 'saved',
+            'sourceBase': 'https://example.com/',
+            'sourceTitle': '已确认的剧集',
+            'sourceUrl': '/saved-title',
+          },
+        },
+      ],
+      rules: [_rule('saved')],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SourcePage(
+          subject: const Subject({'id': 42, 'name': '找到的剧集'}),
+          controller: controller,
+          createClient: () => client,
+        ),
+      ),
+    );
+    expect(find.text('上次播放'), findsOneWidget);
+    expect(find.text('已确认的剧集'), findsOneWidget);
+    expect(client.requests, isEmpty);
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pump();
+    expect(client.requests, hasLength(1));
+    expect(find.text('已确认的剧集'), findsNothing);
+    client.requests.single.complete('<li><a href="/fresh">找到的剧集</a></li>');
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, '找到的剧集'), findsOneWidget);
+  });
+  testWidgets(
+    'playback failures rank behind untested sites even for the last source',
+    (tester) async {
+      final client = _SearchClient();
+      final rules = [
+        for (final name in ['bad', 'untested', 'slow', 'fast']) _rule(name),
+      ];
+      controller.library = LibraryBackup(
+        history: const [
+          {
+            'id': 42,
+            'progress': {'sourceName': 'bad'},
+          },
+        ],
+        rules: rules,
+      );
+      controller.playbackStats
+        ..record(SourceRule(rules[0]), '1')
+        ..record(SourceRule(rules[2]), '1', startupMs: 3000)
+        ..record(SourceRule(rules[3]), '1', startupMs: 500);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SourcePage(
+            subject: const Subject({'id': 42, 'name': '剧集'}),
+            controller: controller,
+            createClient: () => client,
+          ),
+        ),
+      );
+      expect(client.urls.map((url) => Uri.parse(url).path), [
+        '/fast',
+        '/slow',
+        '/untested',
+      ]);
+      for (final request in client.requests.reversed.toList()) {
+        request.complete('<li><a href="/result">剧集</a></li>');
+      }
+      await tester.pump();
+      expect(Uri.parse(client.urls.last).path, '/bad');
+      client.requests.last.complete('');
+      await tester.pumpAndSettle();
+      final rows = tester.widgetList<ListTile>(find.byType(ListTile));
+      expect(rows, isNotEmpty);
+      expect(
+        tester.getTopLeft(find.text('fast').last).dy,
+        lessThan(tester.getTopLeft(find.text('slow').last).dy),
+      );
+    },
+  );
   testWidgets('queued searches wait for the foreground and the source route', (
     tester,
   ) async {

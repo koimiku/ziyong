@@ -33,7 +33,9 @@ class _HistoryPageState extends State<HistoryPage> {
       final rule = progress is Map
           ? rules
                 .where(
-                  (rule) => matchesPlaybackSource(progress, SourceRule(rule)),
+                  (rule) =>
+                      rule['disabled'] != true &&
+                      matchesPlaybackSource(progress, SourceRule(rule)),
                 )
                 .firstOrNull
           : null;
@@ -54,7 +56,7 @@ class _HistoryPageState extends State<HistoryPage> {
       final transport = client = SiteClient();
       final source = SourceHit(
         SourceRule(rule),
-        subject.title,
+        '${progress['sourceTitle'] ?? subject.title}',
         '${progress['sourceUrl']}',
       );
       final lines = await RuleEngine(transport.request)
@@ -80,8 +82,11 @@ class _HistoryPageState extends State<HistoryPage> {
         await Navigator.push<void>(
           context,
           MaterialPageRoute(
-            builder: (_) =>
-                SourcePage(subject: subject, controller: widget.controller),
+            builder: (_) => SourcePage(
+              subject: subject,
+              controller: widget.controller,
+              useHistory: false,
+            ),
           ),
         );
       }

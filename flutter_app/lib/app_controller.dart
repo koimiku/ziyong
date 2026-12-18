@@ -8,10 +8,12 @@ import 'data/phone_server.dart';
 
 import 'data/library_store.dart';
 import 'domain/library_backup.dart';
+import 'domain/playback_policy.dart';
 
 class AppController extends ChangeNotifier {
   AppController(this.store, this.library);
   final LibraryStore store;
+  final playbackStats = PlaybackStats();
   LibraryBackup library;
   final settingsChanges = ChangeNotifier();
   final historyChanges = ChangeNotifier();
@@ -124,10 +126,15 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<void> recordProgress(Subject subject, JsonMap progress) async {
-    final previous = library.history
+  Map? progressFor(Subject subject) {
+    final progress = library.history
         .where((row) => '${row['id']}' == subject.id)
         .firstOrNull?['progress'];
+    return progress is Map ? progress : null;
+  }
+
+  Future<void> recordProgress(Subject subject, JsonMap progress) async {
+    final previous = progressFor(subject);
     final row = {
       ...subject.toCollection(),
       'watchedAt': DateTime.now().millisecondsSinceEpoch,
@@ -149,7 +156,7 @@ class AppController extends ChangeNotifier {
     );
     if (isNew) notifyListeners();
     historyChanges.notifyListeners();
-    if (previous is! Map ||
+    if (previous == null ||
         episodeNumber(previous) != episodeNumber(progress)) {
       bangumi.schedule();
     }

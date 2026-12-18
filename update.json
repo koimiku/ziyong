@@ -1,8 +1,8 @@
 {
-  "version": "1.6.11",
-  "name": "v1.6.11",
-  "notes": "精简播放器手势、控制栏和提示层，统一快进、快退和进度定位。搜索与选集复用同一套解析和验证逻辑，网页解析统一返回媒体地址与播放请求头。",
-  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.11",
-  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.11/app-release.apk",
-  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.11/anime-1.6.11-windows-x64.zip"
+  "version": "1.6.12",
+  "name": "v1.6.12",
+  "notes": "减少从头播放时对开头分片的重复请求，自动解码沿用设备默认配置。播放中断时先重连，再切换到同一片源的同一集继续播放。记住已确认的片源，改进集数匹配，并在片尾提前解析下一集。",
+  "htmlUrl": "https://github.com/koimiku/ziyong/releases/tag/v1.6.12",
+  "apkUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.12/app-release.apk",
+  "windowsUrl": "https://github.com/koimiku/ziyong/releases/download/v1.6.12/anime-1.6.12-windows-x64.zip"
 }
